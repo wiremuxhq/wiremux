@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.17](https://github.com/wiremuxhq/wiremux/compare/v0.11.16...v0.11.17) (2026-12-04)
+
+
+### Bug Fixes
+
+* keep Gemini argument chunks on the open tool call ([#767](https://github.com/wiremuxhq/wiremux/issues/767)) ([bc87936](https://github.com/wiremuxhq/wiremux/commit/bc87936598053ef74a4b8dac9aade4ba25fb57e2))
+
 ## [0.11.16](https://github.com/wiremuxhq/wiremux/compare/v0.11.15...v0.11.16) (2026-11-27)
 
 
