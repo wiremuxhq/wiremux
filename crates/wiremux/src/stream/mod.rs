@@ -800,24 +800,31 @@ fn gemini_part_events(part: &Value, call_seq: &mut usize) -> Result<Vec<IrStream
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let seq = *call_seq;
-        *call_seq += 1;
-        let id = gemini::gemini_call_id(fc, &name, seq)?;
-        let index = u32::try_from(seq).unwrap_or(0);
-        out.push(IrStreamEvent::ToolCallStart {
-            id,
-            name,
-            thought_signature,
-            index,
-        });
-        if let Some(args) = fc
-            .get("args")
-            .filter(|a| a.as_object().is_none_or(|m| !m.is_empty()) && !a.is_null())
-        {
-            out.push(IrStreamEvent::ToolCallArgDelta {
-                delta: args.to_string(),
+        if gemini::gemini_name_missing(&name) && gemini::gemini_real_call_id(fc).is_none() {
+            if let Some(args) = gemini::gemini_nonempty_args(fc) {
+                let index = u32::try_from(call_seq.saturating_sub(1)).unwrap_or(0);
+                out.push(IrStreamEvent::ToolCallArgDelta {
+                    delta: args.to_string(),
+                    index,
+                });
+            }
+        } else {
+            let seq = *call_seq;
+            *call_seq += 1;
+            let id = gemini::gemini_call_id(fc, &name, seq)?;
+            let index = u32::try_from(seq).unwrap_or(0);
+            out.push(IrStreamEvent::ToolCallStart {
+                id,
+                name,
+                thought_signature,
                 index,
             });
+            if let Some(args) = gemini::gemini_nonempty_args(fc) {
+                out.push(IrStreamEvent::ToolCallArgDelta {
+                    delta: args.to_string(),
+                    index,
+                });
+            }
         }
     } else if crate::completion::gemini_side_part_visible(part) {
         out.push(IrStreamEvent::Protocol {
@@ -907,12 +914,15 @@ fn expand_gemini_function_call(
         return Ok(None);
     };
     let name = str_field(fc, "name").unwrap_or_default();
-    let Some(args) = fc
-        .get("args")
-        .filter(|a| a.as_object().is_none_or(|m| !m.is_empty()) && !a.is_null())
-    else {
+    let Some(args) = gemini::gemini_nonempty_args(fc) else {
         return Ok(None);
     };
+    if gemini::gemini_name_missing(&name) && gemini::gemini_real_call_id(fc).is_none() {
+        return Ok(Some(vec![IrStreamEvent::ToolCallArgDelta {
+            delta: args.to_string(),
+            index: 0,
+        }]));
+    }
     let thought_signature = part
         .get("thoughtSignature")
         .and_then(Value::as_str)
@@ -2199,6 +2209,56 @@ base_url = "http://127.0.0.1"
                 IrStreamEvent::ToolCallStart { name, .. } if name == "ping"
             )),
             "{kept:?}"
+        );
+    }
+
+    #[test]
+    fn gemini_arg_chunk_without_a_name_stays_on_the_open_call() {
+        let profile = wiremux_auth::parse_profile_str(
+            r#"
+schema_version = 1
+id = "g"
+wire = "gemini"
+base_url = "http://127.0.0.1"
+"#,
+        )
+        .expect("gemini profile");
+        let start = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"ping","args":{}}}]}}]}"#,
+        );
+        let args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"","args":{"q":"x"}}}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        let mut assembler = ToolCallAssembler::new();
+        let mut out = Vec::new();
+        for raw in [&start, &args] {
+            let events = decoder.decode(Wire::Gemini, raw, &profile).expect("frame");
+            for ev in events {
+                out.extend(assembler.push(ev));
+            }
+        }
+        out.extend(assembler.flush());
+        let starts: Vec<_> = out
+            .iter()
+            .filter(|ev| matches!(ev, IrStreamEvent::ToolCallStart { .. }))
+            .collect();
+        assert_eq!(starts.len(), 1, "{out:?}");
+        assert!(
+            matches!(
+                starts[0],
+                IrStreamEvent::ToolCallStart { name, index: 0, .. } if name == "ping"
+            ),
+            "{out:?}"
+        );
+        assert!(
+            out.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallArgDelta { delta, index: 0 } if delta.contains("\"q\"")
+            )),
+            "{out:?}"
         );
     }
 
