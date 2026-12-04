@@ -2369,6 +2369,10 @@ impl StreamEncoder {
                 self.append_gemini_args(index, &delta, false);
                 Ok(Vec::new())
             }
+            IrStreamEvent::ToolCallSignature { signature, index } => {
+                self.attach_gemini_signature(index, signature);
+                Ok(Vec::new())
+            }
             IrStreamEvent::CustomToolCallInputDelta { delta, index } => {
                 self.append_gemini_args(index, &delta, true);
                 Ok(Vec::new())
@@ -2431,6 +2435,30 @@ impl StreamEncoder {
             },
         );
         frames
+    }
+
+    /// A later `thoughtSignature` stays on `index`. A signature already
+    /// stored on that call is left as it is.
+    fn attach_gemini_signature(&mut self, index: u32, signature: String) {
+        if signature.is_empty() {
+            return;
+        }
+        if let Some(call) = self.gemini_open_calls.get_mut(&index) {
+            if call.thought_signature.is_none() {
+                call.thought_signature = Some(signature);
+            }
+            return;
+        }
+        self.gemini_open_calls.insert(
+            index,
+            GeminiHeldCall {
+                id: String::new(),
+                name: String::new(),
+                args: String::new(),
+                thought_signature: Some(signature),
+                custom: false,
+            },
+        );
     }
 
     /// Argument bytes stay on `index`. Another open call does not receive

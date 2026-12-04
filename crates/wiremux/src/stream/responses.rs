@@ -1191,7 +1191,8 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::Container { .. }
         | IrStreamEvent::ContextManagement { .. }
         | IrStreamEvent::StopSequence { .. }
-        | IrStreamEvent::SearchEntryPoint { .. } => (
+        | IrStreamEvent::SearchEntryPoint { .. }
+        | IrStreamEvent::ToolCallSignature { .. } => (
             "response.created",
             json!({
                 "type": "response.created",
