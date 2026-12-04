@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -395,6 +396,15 @@ class WorkflowTriggerTests(unittest.TestCase):
             text,
         )
         self.assertIn("grep -qiE '^[[:space:]]*Claude-Session:'", text)
+
+    def test_quiet_grep_is_not_in_a_pipeline(self) -> None:
+        # shellcheck SC2337: grep -q/-m/-L in a pipefail pipeline can lose
+        # the match when the writer gets SIGPIPE.
+        pattern = re.compile(r"(?<!\|)\|\s*grep\s+-\S*[qmL]")
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            match = pattern.search(text)
+            self.assertIsNone(match, f"{path.name} pipes into quiet grep")
 
     def test_dependabot_auto_merge_skips_majors_and_does_not_checkout(self) -> None:
         text = (WORKFLOWS / "dependabot-auto-merge.yml").read_text(encoding="utf-8")
