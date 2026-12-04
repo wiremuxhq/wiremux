@@ -625,14 +625,6 @@ pub enum IrStreamEvent {
         /// Same slot as the matching [`Self::ToolCallStart`].
         index: u32,
     },
-    /// Gemini `thoughtSignature` on a later `functionCall` chunk.
-    ///
-    /// `index` is the open call. A thought part with no `functionCall`
-    /// stays [`Self::ReasoningSignature`].
-    ToolCallSignature {
-        signature: String,
-        index: u32,
-    },
     ToolCallEnd,
     /// Dest Chat `message.annotations` url_citation and dest Responses
     /// `response.output_text.annotation.added`.
@@ -760,6 +752,15 @@ pub enum IrStreamEvent {
         raw: serde_json::Value,
     },
     Done,
+    /// Gemini `thoughtSignature` on a later `functionCall` chunk.
+    ///
+    /// `index` is the open call. A thought part with no `functionCall`
+    /// stays [`Self::ReasoningSignature`]. New variants stay at the end
+    /// so earlier discriminants do not change.
+    ToolCallSignature {
+        signature: String,
+        index: u32,
+    },
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
