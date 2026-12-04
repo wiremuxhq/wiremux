@@ -63,9 +63,9 @@ jobs:
         run: |
           set -euo pipefail
           paths=$(gh pr diff --name-only "$PR" --repo "$REPO")
-          if echo "$paths" | grep -qx 'CONSTITUTION.md' \
-            || echo "$paths" | grep -qx 'scripts/assert-stealth.sh' \
-            || echo "$paths" | grep -qx 'scripts/assert-public.sh'; then
+          if grep -qx 'CONSTITUTION.md' <<< "$paths" \
+            || grep -qx 'scripts/assert-stealth.sh' <<< "$paths" \
+            || grep -qx 'scripts/assert-public.sh' <<< "$paths"; then
             echo "Skip auto-merge: constitution or public-surface script in diff"
             exit 0
           fi
