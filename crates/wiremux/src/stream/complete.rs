@@ -88,6 +88,16 @@ fn indexed_tool_start(
     slot.custom = custom;
 }
 
+fn indexed_tool_signature(open: &mut BTreeMap<u32, IndexedTool>, index: u32, signature: &str) {
+    if signature.is_empty() {
+        return;
+    }
+    let slot = open.entry(index).or_insert_with(blank_indexed_tool);
+    if slot.signature.is_none() {
+        slot.signature = Some(signature.to_string());
+    }
+}
+
 fn indexed_tool_delta(open: &mut BTreeMap<u32, IndexedTool>, index: u32, delta: &str) {
     open.entry(index)
         .or_insert_with(blank_indexed_tool)
@@ -800,6 +810,9 @@ fn encode_gemini_complete(events: &[IrStreamEvent], model: &str) -> Value {
             IrStreamEvent::ToolCallArgDelta { delta, index }
             | IrStreamEvent::CustomToolCallInputDelta { delta, index } => {
                 indexed_tool_delta(&mut open_tools, *index, delta);
+            }
+            IrStreamEvent::ToolCallSignature { signature, index } => {
+                indexed_tool_signature(&mut open_tools, *index, signature);
             }
             IrStreamEvent::ToolCallEnd => {}
             IrStreamEvent::ServiceTier { tier } => {

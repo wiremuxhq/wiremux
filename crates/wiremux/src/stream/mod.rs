@@ -200,10 +200,12 @@ pub fn decode_stream_event(
 /// Gemini function-call sequence for one upstream stream.
 ///
 /// [`decode_stream_events`] starts a fresh decoder, so its ids begin at 0
-/// on every call. No process-global counter.
+/// on every call. No process-global counter. This decoder also remembers
+/// each call id. A later chunk with an empty name and that same id stays
+/// on the open call.
 #[derive(Debug, Default)]
 pub struct StreamDecoder {
-    gemini_call_seq: usize,
+    gemini: GeminiCallCursor,
 }
 
 impl StreamDecoder {
@@ -220,7 +222,51 @@ impl StreamDecoder {
         raw: &RawSse,
         profile: &ResolvedProfile,
     ) -> Result<Vec<IrStreamEvent>, MapError> {
-        decode_stream_events_seq(wire, raw, profile, &mut self.gemini_call_seq)
+        decode_with_gemini_cursor(wire, raw, profile, &mut self.gemini)
+    }
+}
+
+/// Open Gemini calls for one stream. `ids[index]` is the id emitted for
+/// that slot. Empty slots are indexes this cursor has not opened.
+#[derive(Debug, Default)]
+struct GeminiCallCursor {
+    seq: usize,
+    ids: Vec<String>,
+}
+
+impl GeminiCallCursor {
+    fn from_seq(seq: usize) -> Self {
+        Self {
+            seq,
+            ids: Vec::new(),
+        }
+    }
+
+    /// Missing name, no id: the last open slot. Missing name and an id
+    /// already opened: that slot. A real name is a new call.
+    fn continuation_index(&self, fc: &Value, name: &str) -> Option<u32> {
+        if !gemini::gemini_name_missing(name) {
+            return None;
+        }
+        if let Some(id) = gemini::gemini_real_call_id(fc) {
+            let trimmed = id.trim();
+            let pos = self
+                .ids
+                .iter()
+                .rposition(|open| !open.is_empty() && open.trim() == trimmed)?;
+            return u32::try_from(pos).ok();
+        }
+        Some(u32::try_from(self.seq.saturating_sub(1)).unwrap_or(0))
+    }
+
+    fn open_call(&mut self, index: u32, id: String) {
+        let Some(index) = usize::try_from(index).ok() else {
+            return;
+        };
+        if self.ids.len() <= index {
+            self.ids.resize(index + 1, String::new());
+        }
+        self.ids[index] = id;
     }
 }
 
@@ -245,8 +291,10 @@ impl StreamDecoder {
 /// failed frame stay `Ok` only when a leaf is present. Converse
 /// `output` or `stopReason` stays `Ok` when that leaf is present.
 ///
-/// Gemini function-call ids start at 0. Use [`StreamDecoder`] to keep
-/// the sequence across chunks of one stream.
+/// Gemini function-call ids start at 0. A later argument chunk with an
+/// empty name uses that same sequence, so this function reports index 0.
+/// Use [`StreamDecoder`], or pass the sequence to
+/// [`decode_stream_events_seq`], to keep that chunk on the open call.
 pub fn decode_stream_events(
     wire: Wire,
     raw: &RawSse,
@@ -254,6 +302,27 @@ pub fn decode_stream_events(
 ) -> Result<Vec<IrStreamEvent>, MapError> {
     let mut seq = 0usize;
     decode_stream_events_seq(wire, raw, profile, &mut seq)
+}
+
+/// Decode one SSE frame, continuing a Gemini call count.
+///
+/// `call_seq` is how many Gemini function calls this stream has already
+/// opened. [`decode_stream_events`] passes 0. A later argument chunk with
+/// an empty name and no call id uses that count for its index. The count
+/// advances when this frame opens another call.
+///
+/// A chunk that repeats an open call id stays on that call only through
+/// [`StreamDecoder`]. The count does not remember ids.
+pub fn decode_stream_events_seq(
+    wire: Wire,
+    raw: &RawSse,
+    profile: &ResolvedProfile,
+    call_seq: &mut usize,
+) -> Result<Vec<IrStreamEvent>, MapError> {
+    let mut cursor = GeminiCallCursor::from_seq(*call_seq);
+    let result = decode_with_gemini_cursor(wire, raw, profile, &mut cursor);
+    *call_seq = cursor.seq;
+    result
 }
 
 /// The SSE name was in `stream_events`, or singular decode asked for
@@ -268,11 +337,11 @@ fn chat_named_frame(first: &Result<Option<IrStreamEvent>, MapError>) -> bool {
     }
 }
 
-fn decode_stream_events_seq(
+fn decode_with_gemini_cursor(
     wire: Wire,
     raw: &RawSse,
     profile: &ResolvedProfile,
-    call_seq: &mut usize,
+    cursor: &mut GeminiCallCursor,
 ) -> Result<Vec<IrStreamEvent>, MapError> {
     let first = decode_stream_event(wire, raw, profile);
     if matches!(wire, Wire::ChatCompletions)
@@ -336,7 +405,7 @@ fn decode_stream_events_seq(
     // with no candidate used to be dropped because Ok(None) returned first.
     if matches!(wire, Wire::Gemini)
         && let Ok(value) = serde_json::from_str::<Value>(&raw.data)
-        && let Some(events) = fan_out_gemini_parts(&value, call_seq)?
+        && let Some(events) = fan_out_gemini_parts(&value, cursor)?
     {
         return Ok(events);
     }
@@ -463,9 +532,9 @@ fn gemini_value_has_function_call(value: &Value) -> bool {
 
 fn fan_out_gemini_parts(
     value: &Value,
-    call_seq: &mut usize,
+    cursor: &mut GeminiCallCursor,
 ) -> Result<Option<Vec<IrStreamEvent>>, MapError> {
-    let seq_at_entry = *call_seq;
+    let seq_at_entry = cursor.seq;
     let mut out = Vec::new();
     if let Some(id) = value
         .get("responseId")
@@ -482,7 +551,7 @@ fn fan_out_gemini_parts(
         .and_then(Value::as_array)
     {
         for part in parts {
-            out.extend(gemini_part_events(part, call_seq)?);
+            out.extend(gemini_part_events(part, cursor)?);
         }
     }
     if let Some(chunks) = value
@@ -661,7 +730,7 @@ fn fan_out_gemini_parts(
         out.push(ev);
     }
     if out.is_empty() {
-        *call_seq = seq_at_entry;
+        cursor.seq = seq_at_entry;
         return Ok(None);
     }
     Ok(Some(out))
@@ -768,7 +837,10 @@ fn gemini_frame_is_terminal(raw: &RawSse) -> bool {
         .is_some_and(|reason| !reason.is_empty())
 }
 
-fn gemini_part_events(part: &Value, call_seq: &mut usize) -> Result<Vec<IrStreamEvent>, MapError> {
+fn gemini_part_events(
+    part: &Value,
+    cursor: &mut GeminiCallCursor,
+) -> Result<Vec<IrStreamEvent>, MapError> {
     let mut out = Vec::new();
     if part.get("thought").and_then(Value::as_bool) == Some(true)
         && let Some(text) = part
@@ -790,29 +862,37 @@ fn gemini_part_events(part: &Value, call_seq: &mut usize) -> Result<Vec<IrStream
             signature: sig.to_string(),
         });
     }
-    if let Some(fc) = part
-        .get("functionCall")
-        .filter(|call| crate::completion::gemini_function_call_visible(call))
-    {
+    if let Some(fc) = part.get("functionCall") {
         let name = str_field(fc, "name").unwrap_or_default();
         let thought_signature = part
             .get("thoughtSignature")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        if gemini::gemini_name_missing(&name) && gemini::gemini_real_call_id(fc).is_none() {
+        let visible = crate::completion::gemini_function_call_visible(fc);
+        // A missing name is an argument delta on the open call, not a
+        // new call. No call id uses the sequence. The same id as an
+        // open call uses that call. A thoughtSignature on that part
+        // stays on the open call. A chunk that still has a function
+        // name starts a new call.
+        if let Some(index) = cursor.continuation_index(fc, &name)
+            && (visible || thought_signature.is_some())
+        {
+            if let Some(signature) = thought_signature {
+                out.push(IrStreamEvent::ToolCallSignature { signature, index });
+            }
             if let Some(args) = gemini::gemini_nonempty_args(fc) {
-                let index = u32::try_from(call_seq.saturating_sub(1)).unwrap_or(0);
                 out.push(IrStreamEvent::ToolCallArgDelta {
                     delta: args.to_string(),
                     index,
                 });
             }
-        } else {
-            let seq = *call_seq;
-            *call_seq += 1;
+        } else if visible {
+            let seq = cursor.seq;
+            cursor.seq += 1;
             let id = gemini::gemini_call_id(fc, &name, seq)?;
             let index = u32::try_from(seq).unwrap_or(0);
+            cursor.open_call(index, id.clone());
             out.push(IrStreamEvent::ToolCallStart {
                 id,
                 name,
@@ -914,20 +994,28 @@ fn expand_gemini_function_call(
         return Ok(None);
     };
     let name = str_field(fc, "name").unwrap_or_default();
-    let Some(args) = gemini::gemini_nonempty_args(fc) else {
-        return Ok(None);
-    };
-    if gemini::gemini_name_missing(&name) && gemini::gemini_real_call_id(fc).is_none() {
-        return Ok(Some(vec![IrStreamEvent::ToolCallArgDelta {
-            delta: args.to_string(),
-            index: 0,
-        }]));
-    }
     let thought_signature = part
         .get("thoughtSignature")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let Some(args) = gemini::gemini_nonempty_args(fc) else {
+        return Ok(None);
+    };
+    if gemini::gemini_name_missing(&name) && gemini::gemini_real_call_id(fc).is_none() {
+        let mut events = Vec::new();
+        if let Some(signature) = thought_signature {
+            events.push(IrStreamEvent::ToolCallSignature {
+                signature,
+                index: 0,
+            });
+        }
+        events.push(IrStreamEvent::ToolCallArgDelta {
+            delta: args.to_string(),
+            index: 0,
+        });
+        return Ok(Some(events));
+    }
     match first {
         IrStreamEvent::Protocol { .. } | IrStreamEvent::ToolCallStart { .. } => {}
         _ => return Ok(None),
@@ -1031,6 +1119,9 @@ impl ToolCallAssembler {
             IrStreamEvent::ToolCallArgDelta { delta, index } => {
                 self.push_delta(delta, index, false)
             }
+            IrStreamEvent::ToolCallSignature { signature, index } => {
+                self.push_signature(signature, index)
+            }
             IrStreamEvent::CustomToolCallInputDelta { delta, index } => {
                 self.push_delta(delta, index, true)
             }
@@ -1087,6 +1178,31 @@ impl ToolCallAssembler {
                 index,
                 args: vec![delta],
                 custom,
+            },
+        );
+        Vec::new()
+    }
+
+    fn push_signature(&mut self, signature: String, index: u32) -> Vec<IrStreamEvent> {
+        let key = (index, false);
+        if let Some(pending) = self.pending.get_mut(&key) {
+            if pending.thought_signature.is_none() {
+                pending.thought_signature = Some(signature);
+            }
+            return Vec::new();
+        }
+        if self.started.contains(&key) {
+            return vec![IrStreamEvent::ToolCallSignature { signature, index }];
+        }
+        self.pending.insert(
+            key,
+            PendingToolStart {
+                id: String::new(),
+                name: String::new(),
+                thought_signature: Some(signature),
+                index,
+                args: Vec::new(),
+                custom: false,
             },
         );
         Vec::new()
@@ -1162,6 +1278,11 @@ impl PendingToolStart {
                     index: self.index,
                 });
             }
+        } else if let Some(signature) = self.thought_signature {
+            out.push(IrStreamEvent::ToolCallSignature {
+                signature,
+                index: self.index,
+            });
         }
         for delta in self.args {
             if self.custom {
@@ -1253,6 +1374,7 @@ pub(crate) fn event_has_slot(wire: Wire, ev: &IrStreamEvent) -> bool {
                     ))
         }
         IrStreamEvent::Unknown { .. } => matches!(wire, Wire::Messages | Wire::Responses),
+        IrStreamEvent::ToolCallSignature { .. } => wire == Wire::Gemini,
         _ => true,
     }
 }
@@ -1967,8 +2089,8 @@ base_url = "http://127.0.0.1"
             "text": "answer",
             "thoughtSignature": "sig"
         });
-        let mut seq = 0;
-        let events = gemini_part_events(&part, &mut seq).expect("parts");
+        let mut cursor = GeminiCallCursor::default();
+        let events = gemini_part_events(&part, &mut cursor).expect("parts");
         assert!(
             events
                 .iter()
@@ -2259,6 +2381,412 @@ base_url = "http://127.0.0.1"
                 IrStreamEvent::ToolCallArgDelta { delta, index: 0 } if delta.contains("\"q\"")
             )),
             "{out:?}"
+        );
+    }
+
+    fn gemini_profile() -> ResolvedProfile {
+        wiremux_auth::parse_profile_str(
+            r#"
+schema_version = 1
+id = "g"
+wire = "gemini"
+base_url = "http://127.0.0.1"
+"#,
+        )
+        .expect("gemini profile")
+    }
+
+    fn signature_on(ev: &IrStreamEvent, index: u32) -> Option<&str> {
+        match ev {
+            IrStreamEvent::ToolCallSignature {
+                signature,
+                index: slot,
+            } if *slot == index => Some(signature.as_str()),
+            IrStreamEvent::ToolCallStart {
+                thought_signature,
+                index: slot,
+                ..
+            } if *slot == index => thought_signature.as_deref(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn decode_stream_events_nameless_args_match_the_open_call() {
+        let profile = gemini_profile();
+        let opened = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"ping","args":{}}},{"functionCall":{"name":"pong","args":{}}}]}}]}"#,
+        );
+        let args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"","args":{"q":"x"}}}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        let first = decoder
+            .decode(Wire::Gemini, &opened, &profile)
+            .expect("two starts");
+        assert_eq!(
+            first
+                .iter()
+                .filter(|ev| matches!(ev, IrStreamEvent::ToolCallStart { .. }))
+                .count(),
+            2,
+            "{first:?}"
+        );
+        let mut seq = 2usize;
+        let events =
+            decode_stream_events_seq(Wire::Gemini, &args, &profile, &mut seq).expect("args");
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallArgDelta { delta, index: 1 } if delta.contains("\"q\"")
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::ToolCallStart { .. })),
+            "{events:?}"
+        );
+        assert_eq!(seq, 2, "an argument chunk must not open another call");
+        let alone = decode_stream_events(Wire::Gemini, &args, &profile).expect("stateless");
+        assert!(
+            alone.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallArgDelta { delta, index: 0 } if delta.contains("\"q\"")
+            )),
+            "a one-call frame decoded alone stays at index 0, got {alone:?}"
+        );
+    }
+
+    #[test]
+    fn gemini_arg_chunk_keeps_the_thought_signature() {
+        let profile = gemini_profile();
+        let start = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"ping","args":{}}}]}}]}"#,
+        );
+        let args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"","args":{"q":"x"}},"thoughtSignature":"sig-args"}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        decoder
+            .decode(Wire::Gemini, &start, &profile)
+            .expect("start");
+        let second = decoder.decode(Wire::Gemini, &args, &profile).expect("args");
+        assert!(
+            second.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallArgDelta { delta, index: 0 } if delta.contains("\"q\"")
+            )),
+            "{second:?}"
+        );
+        assert!(
+            !second
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::ToolCallStart { .. })),
+            "argument chunk must not start a second call, got {second:?}"
+        );
+        assert!(
+            second
+                .iter()
+                .any(|ev| signature_on(ev, 0) == Some("sig-args")),
+            "signature must stay on the open call, got {second:?}"
+        );
+
+        let only = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":""},"thoughtSignature":"sig-only"}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        decoder
+            .decode(Wire::Gemini, &start, &profile)
+            .expect("start");
+        let signed = decoder
+            .decode(Wire::Gemini, &only, &profile)
+            .expect("signature only");
+        assert!(
+            signed
+                .iter()
+                .any(|ev| signature_on(ev, 0) == Some("sig-only")),
+            "signature-only chunk must surface sig-only, got {signed:?}"
+        );
+        assert!(
+            !signed
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::ToolCallStart { .. })),
+            "{signed:?}"
+        );
+
+        let named = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"ping","args":{"q":"x"}},"thoughtSignature":"sig-same"}]}}]}"#,
+        );
+        let events = decode_stream_events(Wire::Gemini, &named, &profile).expect("named");
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallStart { name, thought_signature, .. }
+                    if name == "ping" && thought_signature.as_deref() == Some("sig-same")
+            )),
+            "a named call keeps its signature on the start, got {events:?}"
+        );
+    }
+
+    #[test]
+    fn gemini_arg_chunk_with_the_same_id_stays_on_the_open_call() {
+        let profile = gemini_profile();
+        let start = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"ping","args":{}}}]}}]}"#,
+        );
+        let args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"","args":{"q":"x"}},"thoughtSignature":"sig-same-id"}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        let mut events = decoder
+            .decode(Wire::Gemini, &start, &profile)
+            .expect("start");
+        events.extend(decoder.decode(Wire::Gemini, &args, &profile).expect("args"));
+        let starts: Vec<_> = events
+            .iter()
+            .filter(|ev| matches!(ev, IrStreamEvent::ToolCallStart { .. }))
+            .collect();
+        assert_eq!(starts.len(), 1, "{events:?}");
+        assert!(
+            matches!(
+                starts[0],
+                IrStreamEvent::ToolCallStart { id, name, index: 0, .. }
+                    if id == "call-9" && name == "ping"
+            ),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallArgDelta { delta, index: 0 } if delta.contains("\"q\"")
+            )),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|ev| signature_on(ev, 0) == Some("sig-same-id")),
+            "signature must stay on call-9, got {events:?}"
+        );
+
+        let other = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-8","name":"pong","args":{}}}]}}]}"#,
+        );
+        let third = decoder
+            .decode(Wire::Gemini, &other, &profile)
+            .expect("different id");
+        assert!(
+            third.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallStart { id, name, index: 1, .. }
+                    if id == "call-8" && name == "pong"
+            )),
+            "a different id with a real name starts its own call, got {third:?}"
+        );
+    }
+
+    #[test]
+    fn gemini_argument_chunk_keeps_the_open_call_across_ids() {
+        let profile = gemini_profile();
+        let parallel = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"ping","args":{}}},{"functionCall":{"id":"call-8","name":"pong","args":{}}}]}}]}"#,
+        );
+        let first_id = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":" ","args":{"q":"x"}},"thoughtSignature":"sig-first"}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        decoder
+            .decode(Wire::Gemini, &parallel, &profile)
+            .expect("parallel");
+        let followed = decoder
+            .decode(Wire::Gemini, &first_id, &profile)
+            .expect("first id");
+        assert!(
+            followed.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallArgDelta { delta, index: 0 } if delta.contains("\"q\"")
+            )),
+            "whitespace name and the first id stay on index 0, got {followed:?}"
+        );
+        assert!(
+            followed
+                .iter()
+                .any(|ev| signature_on(ev, 0) == Some("sig-first")),
+            "{followed:?}"
+        );
+        assert!(
+            !followed
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::ToolCallStart { .. })),
+            "{followed:?}"
+        );
+
+        let mut foreign_decoder = StreamDecoder::new();
+        foreign_decoder
+            .decode(
+                Wire::Gemini,
+                &frame(
+                    None,
+                    r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"ping","args":{}}}]}}]}"#,
+                ),
+                &profile,
+            )
+            .expect("ping");
+        let foreign = foreign_decoder
+            .decode(
+                Wire::Gemini,
+                &frame(
+                    None,
+                    r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-7","name":"","args":{"n":1}}}]}}]}"#,
+                ),
+                &profile,
+            )
+            .expect("new id");
+        assert!(
+            foreign.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallStart { id, index: 1, .. } if id == "call-7"
+            )),
+            "an empty name with a new id starts a call, got {foreign:?}"
+        );
+
+        let repeat_name = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"ping","args":{}}}]}}]}"#,
+        );
+        let again = decoder
+            .decode(Wire::Gemini, &repeat_name, &profile)
+            .expect("repeated name");
+        assert!(
+            again.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallStart { name, index: 2, .. } if name == "ping"
+            )),
+            "a repeated function name starts a new call, got {again:?}"
+        );
+
+        let mut seq = 2usize;
+        let same_frame = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-new","name":"next","args":{}}},{"functionCall":{"id":"call-new","name":"","args":{"q":"z"}},"thoughtSignature":"sig-new"}]}}]}"#,
+        );
+        let opened =
+            decode_stream_events_seq(Wire::Gemini, &same_frame, &profile, &mut seq).expect("seq");
+        assert!(
+            opened.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallStart { id, index: 2, .. } if id == "call-new"
+            )),
+            "{opened:?}"
+        );
+        assert!(
+            opened.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallArgDelta { delta, index: 2 } if delta.contains("\"z\"")
+            )),
+            "{opened:?}"
+        );
+        assert!(
+            opened
+                .iter()
+                .any(|ev| signature_on(ev, 2) == Some("sig-new")),
+            "{opened:?}"
+        );
+        assert_eq!(seq, 3, "the continuation must not consume another index");
+
+        let stateless_id =
+            decode_stream_events(Wire::Gemini, &first_id, &profile).expect("no memory");
+        assert!(
+            stateless_id.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallStart { id, name, .. } if id == "call-9" && name.trim().is_empty()
+            )),
+            "without StreamDecoder a same-id chunk is a new call, got {stateless_id:?}"
+        );
+
+        let mut decoder = StreamDecoder::new();
+        let mut events = decoder
+            .decode(Wire::Gemini, &frame(
+                None,
+                r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"ping","args":{}}}]}}]}"#,
+            ), &profile)
+            .expect("start");
+        events.extend(
+            decoder
+                .decode(Wire::Gemini, &frame(
+                    None,
+                    r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"","args":{"q":"x"}},"thoughtSignature":"sig-args"}]}}]}"#,
+                ), &profile)
+                .expect("args"),
+        );
+        let body = encode_response(Wire::Gemini, &events).expect("complete body");
+        let parts = body
+            .pointer("/candidates/0/content/parts")
+            .and_then(|value| value.as_array())
+            .expect("parts");
+        let call = parts
+            .iter()
+            .find(|part| {
+                part.pointer("/functionCall/name").and_then(|v| v.as_str()) == Some("ping")
+            })
+            .expect("function call");
+        assert_eq!(call["thoughtSignature"], "sig-args", "{body}");
+        assert_eq!(
+            call.pointer("/functionCall/args/q")
+                .and_then(|v| v.as_str()),
+            Some("x")
+        );
+
+        let mut enc = StreamEncoder::new(Wire::Gemini);
+        for ev in events {
+            enc.push(ev).expect("push");
+        }
+        let frames = enc.finish().expect("finish");
+        let joined = frames
+            .iter()
+            .map(|raw| raw.data.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("\"thoughtSignature\":\"sig-args\"")
+                && joined.contains("\"name\":\"ping\""),
+            "stream encode must keep the signature on ping, got {joined}"
+        );
+
+        let thought = decode_stream_events(
+            Wire::Gemini,
+            &frame(
+                None,
+                r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"plan","thought":true,"thoughtSignature":"sig-thought"}]}}]}"#,
+            ),
+            &profile,
+        )
+        .expect("thought");
+        assert!(
+            thought.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ReasoningSignature { signature } if signature == "sig-thought"
+            )),
+            "{thought:?}"
+        );
+        assert!(
+            !thought
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::ToolCallSignature { .. })),
+            "a thought part signature is not a function-call signature, got {thought:?}"
         );
     }
 

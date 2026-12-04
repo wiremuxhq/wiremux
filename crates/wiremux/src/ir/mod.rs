@@ -625,6 +625,14 @@ pub enum IrStreamEvent {
         /// Same slot as the matching [`Self::ToolCallStart`].
         index: u32,
     },
+    /// Gemini `thoughtSignature` on a later `functionCall` chunk.
+    ///
+    /// `index` is the open call. A thought part with no `functionCall`
+    /// stays [`Self::ReasoningSignature`].
+    ToolCallSignature {
+        signature: String,
+        index: u32,
+    },
     ToolCallEnd,
     /// Dest Chat `message.annotations` url_citation and dest Responses
     /// `response.output_text.annotation.added`.

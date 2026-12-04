@@ -83,26 +83,35 @@ pub(super) fn decode(value: &Value) -> Result<Option<IrStreamEvent>, MapError> {
                     signature: sig.to_string(),
                 }));
             }
-            if let Some(fc) = part
-                .get("functionCall")
-                .filter(|call| crate::completion::gemini_function_call_visible(call))
-            {
+            if let Some(fc) = part.get("functionCall") {
                 let name = str_field(fc, "name").unwrap_or_default();
                 let thought_signature = part
                     .get("thoughtSignature")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                // A later chunk repeats args with an empty name. That is
-                // the open call's arguments, not a new call `#seq`.
-                if gemini_name_missing(&name) && gemini_real_call_id(fc).is_none() {
+                let visible = crate::completion::gemini_function_call_visible(fc);
+                // A later chunk repeats args with an empty name. Singular
+                // decode has no call sequence, so the index stays 0.
+                // `decode_stream_events` keeps the signature on that call.
+                // One event: arguments win when the chunk also has a signature.
+                if gemini_name_missing(&name)
+                    && gemini_real_call_id(fc).is_none()
+                    && (visible || thought_signature.is_some())
+                {
                     if let Some(args) = gemini_nonempty_args(fc) {
                         return Ok(Some(IrStreamEvent::ToolCallArgDelta {
                             delta: args.to_string(),
                             index: 0,
                         }));
                     }
-                } else {
+                    if let Some(signature) = thought_signature {
+                        return Ok(Some(IrStreamEvent::ToolCallSignature {
+                            signature,
+                            index: 0,
+                        }));
+                    }
+                } else if visible {
                     return Ok(Some(IrStreamEvent::ToolCallStart {
                         id: gemini_call_id(fc, &name, 0)?,
                         name,
@@ -417,6 +426,17 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::Moderation { .. } => {
             json!({ "candidates": [] })
         }
+        IrStreamEvent::ToolCallSignature { signature, .. } => json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{
+                        "functionCall": { "name": "" },
+                        "thoughtSignature": signature
+                    }]
+                }
+            }]
+        }),
         IrStreamEvent::ToolCallArgDelta { delta, .. } => {
             let args: Value = serde_json::from_str(delta).unwrap_or_else(|_| json!({}));
             json!({

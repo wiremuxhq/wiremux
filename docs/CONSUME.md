@@ -12,6 +12,12 @@ behind `test-util`, shipped `anthropic-oauth` and
 `wiremux::{decode,encode}` for Chat Completions, Messages, Responses,
 Gemini (`wire = "gemini"`), and Converse. Stream maps include
 thoughtSignature and a Chat id-then-name assembler.
+A later Gemini argument chunk with an empty name stays on the open
+call. `decode_stream_events` starts that sequence at 0, so the chunk's
+index is 0. Pass the count to `decode_stream_events_seq`, or use
+`StreamDecoder`, which also keeps a chunk that repeats the open call
+id on that call. A `thoughtSignature` on the chunk is
+`ToolCallSignature` for that index.
 
 ```rust
 let opts = wiremux_auth::LoadOptions::default();
