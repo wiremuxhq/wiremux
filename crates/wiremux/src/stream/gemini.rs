@@ -93,12 +93,23 @@ pub(super) fn decode(value: &Value) -> Result<Option<IrStreamEvent>, MapError> {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                return Ok(Some(IrStreamEvent::ToolCallStart {
-                    id: gemini_call_id(fc, &name, 0)?,
-                    name,
-                    thought_signature,
-                    index: 0,
-                }));
+                // A later chunk repeats args with an empty name. That is
+                // the open call's arguments, not a new call `#seq`.
+                if gemini_name_missing(&name) && gemini_real_call_id(fc).is_none() {
+                    if let Some(args) = gemini_nonempty_args(fc) {
+                        return Ok(Some(IrStreamEvent::ToolCallArgDelta {
+                            delta: args.to_string(),
+                            index: 0,
+                        }));
+                    }
+                } else {
+                    return Ok(Some(IrStreamEvent::ToolCallStart {
+                        id: gemini_call_id(fc, &name, 0)?,
+                        name,
+                        thought_signature,
+                        index: 0,
+                    }));
+                }
             }
             if let Some(ev) = inline_data_event(part) {
                 return Ok(Some(ev));
@@ -250,6 +261,22 @@ pub(crate) fn gemini_call_id(fc: &Value, name: &str, seq: usize) -> Result<Strin
         Some(Value::String(id)) => Ok(id.clone()),
         _ => Ok(format!("{name}#{seq}")),
     }
+}
+
+pub(super) fn gemini_real_call_id(fc: &Value) -> Option<&str> {
+    fc.get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+}
+
+/// Args that belong on a tool call. An empty object is not a fragment.
+pub(super) fn gemini_nonempty_args(fc: &Value) -> Option<&Value> {
+    fc.get("args")
+        .filter(|args| args.as_object().is_none_or(|map| !map.is_empty()) && !args.is_null())
+}
+
+pub(super) fn gemini_name_missing(name: &str) -> bool {
+    name.trim().is_empty()
 }
 
 pub(super) fn map_finish(reason: &str, has_function_call: bool) -> String {
