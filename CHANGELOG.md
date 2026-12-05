@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.19](https://github.com/wiremuxhq/wiremux/compare/v0.11.18...v0.11.19) (2026-12-05)
+
+
+### Bug Fixes
+
+* **stream:** keep fields the one-shot stream path dropped ([#781](https://github.com/wiremuxhq/wiremux/issues/781)) ([124718e](https://github.com/wiremuxhq/wiremux/commit/124718e4757c63a1d2045c25d441bc934a5c90c4))
+
 ## [0.11.18](https://github.com/wiremuxhq/wiremux/compare/v0.11.17...v0.11.18) (2026-12-04)
 
 
