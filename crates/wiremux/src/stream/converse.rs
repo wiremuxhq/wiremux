@@ -122,8 +122,10 @@ pub(super) fn decode(value: &Value) -> Result<Option<IrStreamEvent>, MapError> {
     }))
 }
 
+/// A tool start, a tool argument delta, and a content block stop write
+/// `contentBlockIndex` from the event index.
 pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
-    match ev {
+    let mut value = match ev {
         IrStreamEvent::TextDelta { text }
         | IrStreamEvent::RefusalDelta { text }
         | IrStreamEvent::AudioTranscriptDelta { text } => Ok(json!({
@@ -178,9 +180,9 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
         IrStreamEvent::Logprobs { .. }
         | IrStreamEvent::Created { .. }
         | IrStreamEvent::Metadata { .. }
-        | IrStreamEvent::Moderation { .. } => Ok(json!({
-            "contentBlockDelta": { "delta": { "text": "" } }
-        })),
+        | IrStreamEvent::Moderation { .. } => Err(MapError::Invalid(format!(
+            "converse stream cannot encode {ev:?}"
+        ))),
         IrStreamEvent::SearchEntryPoint { .. } | IrStreamEvent::ToolCallSignature { .. } => {
             Ok(json!({}))
         }
@@ -226,6 +228,21 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
         other => Err(MapError::Invalid(format!(
             "converse stream cannot encode {other:?}"
         ))),
+    }?;
+    if let Some(index) = encoded_block_index(ev) {
+        super::encoder::attach_block_index(&mut value, index);
+    }
+    Ok(value)
+}
+
+fn encoded_block_index(ev: &IrStreamEvent) -> Option<u32> {
+    match ev {
+        IrStreamEvent::ToolCallStart { index, .. }
+        | IrStreamEvent::CustomToolCallStart { index, .. }
+        | IrStreamEvent::ToolCallArgDelta { index, .. }
+        | IrStreamEvent::CustomToolCallInputDelta { index, .. } => Some(*index),
+        IrStreamEvent::ToolCallEnd => Some(0),
+        _ => None,
     }
 }
 
@@ -1265,6 +1282,94 @@ mod tests {
         assert!(
             matches!(ev, IrStreamEvent::ReasoningSignature { ref signature } if signature == "sig-1"),
             "dest Converse STREAM reasoningContent.signature must decode ReasoningSignature, got {ev:?}"
+        );
+    }
+
+    fn converse_profile() -> wiremux_auth::ResolvedProfile {
+        wiremux_auth::parse_profile_str(
+            r#"
+schema_version = 1
+id = "v"
+wire = "converse"
+base_url = "http://127.0.0.1"
+"#,
+        )
+        .expect("profile")
+    }
+
+    #[test]
+    fn converse_tool_index_round_trips_through_encode_stream_event() {
+        let profile = converse_profile();
+        let start = IrStreamEvent::ToolCallStart {
+            id: "call-9".into(),
+            name: "ping".into(),
+            thought_signature: None,
+            index: 1,
+        };
+        let delta = IrStreamEvent::ToolCallArgDelta {
+            delta: r#"{"q":"x"}"#.into(),
+            index: 1,
+        };
+        for event in [start, delta] {
+            let raw = super::super::encode_stream_event(wiremux_auth::Wire::Converse, &event)
+                .expect("encode");
+            assert!(raw.data.contains("\"contentBlockIndex\":1"), "{raw:?}");
+            let events =
+                super::super::decode_stream_events(wiremux_auth::Wire::Converse, &raw, &profile)
+                    .expect("decode");
+            match &event {
+                IrStreamEvent::ToolCallStart { .. } => assert!(
+                    events.iter().any(|ev| matches!(
+                        ev,
+                        IrStreamEvent::ToolCallStart {
+                            id,
+                            name,
+                            index: 1,
+                            ..
+                        } if id == "call-9" && name == "ping"
+                    )),
+                    "{events:?}"
+                ),
+                IrStreamEvent::ToolCallArgDelta { .. } => assert!(
+                    events.iter().any(|ev| matches!(
+                        ev,
+                        IrStreamEvent::ToolCallArgDelta { delta, index: 1 }
+                            if delta.contains("\"q\"")
+                    )),
+                    "{events:?}"
+                ),
+                _ => unreachable!(),
+            }
+        }
+
+        let custom = IrStreamEvent::CustomToolCallStart {
+            id: "call-2".into(),
+            name: "pong".into(),
+            index: 2,
+        };
+        let raw = super::super::encode_stream_event(wiremux_auth::Wire::Converse, &custom)
+            .expect("encode custom");
+        assert!(raw.data.contains("\"contentBlockIndex\":2"), "{raw:?}");
+        let events =
+            super::super::decode_stream_events(wiremux_auth::Wire::Converse, &raw, &profile)
+                .expect("decode custom");
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallStart { id, name, index: 2, .. }
+                    if id == "call-2" && name == "pong"
+            )),
+            "{events:?}"
+        );
+
+        let stop = super::super::encode_stream_event(
+            wiremux_auth::Wire::Converse,
+            &IrStreamEvent::ToolCallEnd,
+        )
+        .expect("encode stop");
+        assert!(
+            stop.data.contains("contentBlockStop") && stop.data.contains("\"contentBlockIndex\":0"),
+            "{stop:?}"
         );
     }
 }

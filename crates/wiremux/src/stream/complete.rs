@@ -691,6 +691,7 @@ fn encode_gemini_complete(events: &[IrStreamEvent], model: &str) -> Value {
     let mut grounding_chunks = Vec::new();
     let mut grounding_supports = Vec::new();
     let mut search_entry = None;
+    let mut web_search_queries = Vec::new();
     let mut media_parts = Vec::new();
     let mut logprobs_content = Vec::new();
     let mut service_tier = None;
@@ -727,6 +728,9 @@ fn encode_gemini_complete(events: &[IrStreamEvent], model: &str) -> Value {
             }
             IrStreamEvent::SearchEntryPoint { rendered_content } => {
                 search_entry = Some(rendered_content.clone());
+            }
+            IrStreamEvent::WebSearchQueries { queries } => {
+                web_search_queries.extend(queries.iter().cloned());
             }
             IrStreamEvent::AudioDelta { data } => {
                 if !text.is_empty() {
@@ -960,7 +964,7 @@ fn encode_gemini_complete(events: &[IrStreamEvent], model: &str) -> Value {
     if !refusal.is_empty() {
         candidate["finishMessage"] = json!(refusal);
     }
-    if !grounding_chunks.is_empty() || search_entry.is_some() {
+    if !grounding_chunks.is_empty() || search_entry.is_some() || !web_search_queries.is_empty() {
         let mut metadata = serde_json::Map::new();
         if !grounding_chunks.is_empty() {
             metadata.insert("groundingChunks".into(), json!(grounding_chunks));
@@ -971,6 +975,9 @@ fn encode_gemini_complete(events: &[IrStreamEvent], model: &str) -> Value {
                 "searchEntryPoint".into(),
                 json!({ "renderedContent": html }),
             );
+        }
+        if !web_search_queries.is_empty() {
+            metadata.insert("webSearchQueries".into(), json!(web_search_queries));
         }
         candidate["groundingMetadata"] = Value::Object(metadata);
     }

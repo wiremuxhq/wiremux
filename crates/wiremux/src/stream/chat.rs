@@ -161,64 +161,29 @@ fn reject_bare_chat_error(value: &Value) -> Result<(), MapError> {
     Ok(())
 }
 
-/// Every signal on one Chat chunk. First-wins lives in [`decode`].
+/// Every signal on one Chat chunk, including `created`, `service_tier`,
+/// and `metadata` when `choices` is empty. First-wins lives in [`decode`].
 pub(super) fn decode_all(value: &Value) -> Result<Vec<IrStreamEvent>, MapError> {
     reject_bare_chat_error(value)?;
     let choices = value.get("choices").and_then(Value::as_array);
     let empty_choices = choices.map(|c| c.is_empty()).unwrap_or(true);
     if empty_choices && let Some(usage) = value.get("usage").filter(|v| v.is_object()) {
-        let mut out = Vec::new();
-        if let Some(ev) = completion_id_event(value) {
-            out.push(ev);
-        }
+        let mut out = chat_chunk_fields(value);
         out.push(usage::from_chat(usage));
         out.extend(usage::chat_prediction_token_events(usage));
         return Ok(out);
     }
 
     let Some(choice) = choices.and_then(|c| c.first()) else {
-        let mut out = Vec::new();
+        let mut out = chat_chunk_fields(value);
         if let Some(usage) = value.get("usage").filter(|v| v.is_object()) {
             out.push(usage::from_chat(usage));
             out.extend(usage::chat_prediction_token_events(usage));
         }
-        if let Some(ev) = super::complete::moderation_event(value) {
-            out.push(ev);
-        }
         return Ok(out);
     };
 
-    let mut out = Vec::new();
-    if let Some(ev) = completion_id_event(value) {
-        out.push(ev);
-    }
-    if let Some(tier) = value
-        .get("service_tier")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        out.push(IrStreamEvent::ServiceTier {
-            tier: tier.to_string(),
-        });
-    }
-    if let Some(ev) = system_fingerprint_event(value) {
-        out.push(ev);
-    }
-    if let Some(unix) = value.get("created").and_then(Value::as_i64) {
-        out.push(IrStreamEvent::Created { unix });
-    }
-    if let Some(obj) = value.get("metadata").and_then(Value::as_object) {
-        let metadata: std::collections::BTreeMap<String, String> = obj
-            .iter()
-            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-            .collect();
-        if !metadata.is_empty() {
-            out.push(IrStreamEvent::Metadata { metadata });
-        }
-    }
-    if let Some(ev) = super::complete::moderation_event(value) {
-        out.push(ev);
-    }
+    let mut out = chat_chunk_fields(value);
     if let Some(calls) = choice
         .pointer("/delta/tool_calls")
         .and_then(Value::as_array)
@@ -683,6 +648,41 @@ fn decode_tool_call(call: &Value, chunk: &Value) -> IrStreamEvent {
     }
 }
 
+fn chat_chunk_fields(value: &Value) -> Vec<IrStreamEvent> {
+    let mut out = Vec::new();
+    if let Some(ev) = completion_id_event(value) {
+        out.push(ev);
+    }
+    if let Some(tier) = value
+        .get("service_tier")
+        .and_then(Value::as_str)
+        .filter(|tier| !tier.is_empty())
+    {
+        out.push(IrStreamEvent::ServiceTier {
+            tier: tier.to_string(),
+        });
+    }
+    if let Some(ev) = system_fingerprint_event(value) {
+        out.push(ev);
+    }
+    if let Some(unix) = value.get("created").and_then(Value::as_i64) {
+        out.push(IrStreamEvent::Created { unix });
+    }
+    if let Some(obj) = value.get("metadata").and_then(Value::as_object) {
+        let metadata: std::collections::BTreeMap<String, String> = obj
+            .iter()
+            .filter_map(|(key, item)| item.as_str().map(|text| (key.clone(), text.to_string())))
+            .collect();
+        if !metadata.is_empty() {
+            out.push(IrStreamEvent::Metadata { metadata });
+        }
+    }
+    if let Some(ev) = super::complete::moderation_event(value) {
+        out.push(ev);
+    }
+    out
+}
+
 pub(super) fn completion_id_event(value: &Value) -> Option<IrStreamEvent> {
     let id = value
         .get("id")
@@ -883,6 +883,11 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::ToolCallSignature { .. } => {
             json!({ "choices": [] })
         }
+        IrStreamEvent::OpenToolCall { .. } | IrStreamEvent::WebSearchQueries { .. } => {
+            return Err(MapError::Invalid(format!(
+                "chat-completions stream cannot encode {ev:?}"
+            )));
+        }
         IrStreamEvent::Done => {
             return Ok(RawSse {
                 event: None,
@@ -908,4 +913,90 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         event: None,
         data: data.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{RawSse, decode_stream_events};
+    use crate::ir::IrStreamEvent;
+    use wiremux_auth::Wire;
+
+    fn profile() -> wiremux_auth::ResolvedProfile {
+        wiremux_auth::parse_profile_str(
+            r#"
+schema_version = 1
+id = "c"
+wire = "chat-completions"
+base_url = "http://127.0.0.1"
+"#,
+        )
+        .expect("profile")
+    }
+
+    fn decode(data: &str) -> Vec<IrStreamEvent> {
+        decode_stream_events(
+            Wire::ChatCompletions,
+            &RawSse {
+                event: None,
+                data: data.into(),
+            },
+            &profile(),
+        )
+        .expect("decode")
+    }
+
+    #[test]
+    fn chat_empty_choices_keep_created_tier_and_metadata() {
+        let events = decode(
+            r#"{"choices":[],"created":1700000000,"service_tier":"default","metadata":{"user":"ada"},"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}"#,
+        );
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::Created { unix: 1700000000 })),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ServiceTier { tier } if tier == "default"
+            )),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::Metadata { metadata } if metadata.get("user").map(String::as_str) == Some("ada"))),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::Usage {
+                    prompt_tokens: 1,
+                    completion_tokens: 2,
+                    ..
+                }
+            )),
+            "{events:?}"
+        );
+
+        let created_only = decode(r#"{"choices":[],"created":1700000000}"#);
+        assert!(
+            created_only
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::Created { unix: 1700000000 })),
+            "{created_only:?}"
+        );
+
+        let fingerprint = decode(r#"{"choices":[],"system_fingerprint":"fp_test"}"#);
+        assert!(
+            fingerprint.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::Protocol { item_type, payload }
+                    if item_type == "system_fingerprint" && payload.as_str() == Some("fp_test")
+            )),
+            "an empty choices array must keep system_fingerprint, got {fingerprint:?}"
+        );
+    }
 }

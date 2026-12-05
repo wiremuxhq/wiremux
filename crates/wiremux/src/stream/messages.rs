@@ -96,6 +96,14 @@ pub(super) fn decode(name: &str, value: &Value) -> Result<Option<IrStreamEvent>,
                 }))
             } else if let Some(text) = stop_details_explanation(value) {
                 Ok(Some(IrStreamEvent::RefusalDelta { text }))
+            } else if let Some(text) = value
+                .pointer("/delta/stop_sequence")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+            {
+                Ok(Some(IrStreamEvent::StopSequence {
+                    text: text.to_string(),
+                }))
             } else if let Some(usage) = value.get("usage").filter(|v| v.is_object()) {
                 Ok(Some(usage::from_anthropic(usage)))
             } else {
@@ -328,14 +336,11 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::Logprobs { .. }
         | IrStreamEvent::Created { .. }
         | IrStreamEvent::Metadata { .. }
-        | IrStreamEvent::Moderation { .. } => (
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": { "type": "text_delta", "text": "" }
-            }),
-        ),
+        | IrStreamEvent::Moderation { .. } => {
+            return Err(MapError::Invalid(format!(
+                "messages stream cannot encode {ev:?}"
+            )));
+        }
         IrStreamEvent::ToolCallEnd => (
             "content_block_stop",
             json!({ "type": "content_block_stop", "index": 0 }),
@@ -382,12 +387,22 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                 "container": value
             }),
         ),
-        IrStreamEvent::StopSequence { .. }
-        | IrStreamEvent::SearchEntryPoint { .. }
-        | IrStreamEvent::ToolCallSignature { .. } => (
+        IrStreamEvent::StopSequence { text } => (
+            "message_delta",
+            json!({
+                "type": "message_delta",
+                "delta": { "stop_sequence": text }
+            }),
+        ),
+        IrStreamEvent::SearchEntryPoint { .. } | IrStreamEvent::ToolCallSignature { .. } => (
             "message_delta",
             json!({ "type": "message_delta", "delta": {} }),
         ),
+        IrStreamEvent::OpenToolCall { .. } | IrStreamEvent::WebSearchQueries { .. } => {
+            return Err(MapError::Invalid(format!(
+                "messages stream cannot encode {ev:?}"
+            )));
+        }
         IrStreamEvent::ContextManagement { value } => (
             "message_delta",
             json!({
