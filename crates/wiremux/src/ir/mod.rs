@@ -633,7 +633,8 @@ pub enum IrStreamEvent {
     },
     /// Dest Gemini `candidates[].groundingMetadata.searchEntryPoint.renderedContent`.
     /// HTML a Grounding with Google Search client must display.
-    /// Other wires omit it. `webSearchQueries` stays dropped.
+    /// Other wires omit it. `webSearchQueries` is `WebSearchQueries`, appended
+    /// after the last stream variant. `SearchEntryPoint` stays the HTML only.
     SearchEntryPoint {
         rendered_content: String,
     },
@@ -708,7 +709,9 @@ pub enum IrStreamEvent {
     ContextManagement {
         value: serde_json::Value,
     },
-    /// Messages response `stop_sequence`. Other wires omit it.
+    /// Messages response `stop_sequence`. Encoding this event writes that
+    /// string on `message_delta.delta.stop_sequence`, and decoding that
+    /// frame returns this event. Other wires omit it.
     StopSequence {
         text: String,
     },
@@ -760,6 +763,19 @@ pub enum IrStreamEvent {
     ToolCallSignature {
         signature: String,
         index: u32,
+    },
+    /// Gemini continuation of an open call. `name` is that call's function
+    /// name, `id` is the provider call id, and `index` is the open slot.
+    /// Recorded when the call opens. A later chunk copies them onto this
+    /// event. `ToolCallSignature` stays the signature string and the index.
+    OpenToolCall {
+        name: String,
+        id: String,
+        index: u32,
+    },
+    /// Gemini `groundingMetadata.webSearchQueries`. Other wires omit it.
+    WebSearchQueries {
+        queries: Vec<String>,
     },
 }
 

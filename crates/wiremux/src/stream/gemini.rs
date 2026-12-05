@@ -391,6 +391,27 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                 }
             }]
         }),
+        IrStreamEvent::WebSearchQueries { queries } => json!({
+            "candidates": [{
+                "groundingMetadata": {
+                    "webSearchQueries": queries
+                }
+            }]
+        }),
+        IrStreamEvent::OpenToolCall { id, name, .. } => {
+            let mut function_call = json!({ "name": name });
+            if !id.is_empty() {
+                function_call["id"] = json!(id);
+            }
+            json!({
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [{ "functionCall": function_call }]
+                    }
+                }]
+            })
+        }
         IrStreamEvent::AudioDelta { data } => json!({
             "candidates": [{
                 "content": {
@@ -671,6 +692,23 @@ pub(super) fn search_entry_from_value(value: &Value) -> Option<IrStreamEvent> {
         .filter(|s| !s.is_empty())?
         .to_string();
     Some(IrStreamEvent::SearchEntryPoint { rendered_content })
+}
+
+pub(super) fn web_search_queries_from_value(value: &Value) -> Option<IrStreamEvent> {
+    let items = value
+        .pointer("/candidates/0/groundingMetadata/webSearchQueries")
+        .and_then(Value::as_array)?;
+    let queries: Vec<String> = items
+        .iter()
+        .filter_map(|item| {
+            let text = item.as_str()?;
+            (!text.trim().is_empty()).then(|| text.to_string())
+        })
+        .collect();
+    if queries.is_empty() {
+        return None;
+    }
+    Some(IrStreamEvent::WebSearchQueries { queries })
 }
 
 pub(super) fn annotation_from_grounding_chunk(chunk: &Value) -> Option<Value> {

@@ -596,6 +596,11 @@ impl StreamEncoder {
             IrStreamEvent::SearchEntryPoint { .. } if !matches!(self.wire, Wire::Gemini) => {
                 Ok(Vec::new())
             }
+            IrStreamEvent::OpenToolCall { .. } | IrStreamEvent::WebSearchQueries { .. }
+                if !matches!(self.wire, Wire::Gemini) =>
+            {
+                Ok(Vec::new())
+            }
             IrStreamEvent::AnnotationAdded { annotation }
                 if self.wire == Wire::Gemini
                     && (annotation.get("url_context").and_then(Value::as_bool) == Some(true)
@@ -2373,6 +2378,21 @@ impl StreamEncoder {
                 self.attach_gemini_signature(index, signature);
                 Ok(Vec::new())
             }
+            IrStreamEvent::OpenToolCall { name, id, index } => {
+                if self.gemini_open_calls.contains_key(&index) {
+                    return Ok(Vec::new());
+                }
+                let frame = self.attach_dest_model(encode_stream_event(
+                    self.wire,
+                    &IrStreamEvent::OpenToolCall { name, id, index },
+                )?);
+                if self.gemini_open_calls.is_empty() {
+                    Ok(vec![frame])
+                } else {
+                    self.gemini_deferred.push(frame);
+                    Ok(Vec::new())
+                }
+            }
             IrStreamEvent::CustomToolCallInputDelta { delta, index } => {
                 self.append_gemini_args(index, &delta, true);
                 Ok(Vec::new())
@@ -2557,7 +2577,7 @@ fn converse_frame_with_index(mut value: Value, index: u32) -> RawSse {
     }
 }
 
-fn attach_block_index(value: &mut Value, index: u32) {
+pub(super) fn attach_block_index(value: &mut Value, index: u32) {
     for key in ["contentBlockDelta", "contentBlockStart", "contentBlockStop"] {
         if let Some(Value::Object(obj)) = value.get_mut(key) {
             obj.insert("contentBlockIndex".into(), json!(index));

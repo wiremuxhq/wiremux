@@ -1486,18 +1486,25 @@ fn gemini_search_entry_body(with_chunks: bool) -> Value {
     })
 }
 
-fn assert_gemini_rendered_content(body: &Value, context: &str) {
+fn assert_gemini_rendered_content(body: &Value, context: &str, queries: Option<&[&str]>) {
     assert_eq!(
         body.pointer("/candidates/0/groundingMetadata/searchEntryPoint/renderedContent")
             .and_then(Value::as_str),
         Some(GEMINI_SEARCH_ENTRY_HTML),
         "{context} must keep searchEntryPoint.renderedContent, got {body}"
     );
-    assert!(
-        body.pointer("/candidates/0/groundingMetadata/webSearchQueries")
-            .is_none(),
-        "{context} must leave webSearchQueries dropped, got {body}"
-    );
+    match queries {
+        Some(expected) => assert_eq!(
+            body.pointer("/candidates/0/groundingMetadata/webSearchQueries"),
+            Some(&json!(expected)),
+            "{context} must keep webSearchQueries, got {body}"
+        ),
+        None => assert!(
+            body.pointer("/candidates/0/groundingMetadata/webSearchQueries")
+                .is_none(),
+            "{context} must not invent webSearchQueries, got {body}"
+        ),
+    }
 }
 
 fn assert_no_search_entry_leak(context: &str, text: &str) {
@@ -1518,7 +1525,7 @@ fn dest_gemini_complete_search_entry_point_keeps_rendered_content() {
             .expect("decode dest Gemini complete search entry");
         let mapped = encode_response(Wire::Gemini, &events).expect("encode dest Gemini complete");
         let context = format!("dest Gemini complete with_chunks={with_chunks}");
-        assert_gemini_rendered_content(&mapped, &context);
+        assert_gemini_rendered_content(&mapped, &context, Some(&["wiremux"]));
         let chunks = mapped.pointer("/candidates/0/groundingMetadata/groundingChunks");
         if with_chunks {
             assert_eq!(
@@ -1565,12 +1572,13 @@ fn dest_gemini_stream_search_entry_point_keeps_rendered_content() {
             Some(GEMINI_SEARCH_ENTRY_HTML),
             "dest Gemini STREAM with_chunks={with_chunks} must keep renderedContent, got {frames:?}"
         );
-        assert!(
-            bodies.iter().all(|body| {
+        assert_eq!(
+            bodies.iter().find_map(|body| {
                 body.pointer("/candidates/0/groundingMetadata/webSearchQueries")
-                    .is_none()
+                    .cloned()
             }),
-            "dest Gemini STREAM with_chunks={with_chunks} must leave webSearchQueries dropped, got {frames:?}"
+            Some(json!(["wiremux"])),
+            "dest Gemini STREAM with_chunks={with_chunks} must keep webSearchQueries, got {frames:?}"
         );
         let chunk_uri = bodies.iter().find_map(|body| {
             body.pointer("/candidates/0/groundingMetadata/groundingChunks/0/web/uri")
@@ -1638,6 +1646,7 @@ fn dest_gemini_search_entry_point_without_chunks_or_text_round_trips() {
     assert_gemini_rendered_content(
         &mapped,
         "dest Gemini complete search entry without chunks or text",
+        None,
     );
     assert!(
         mapped

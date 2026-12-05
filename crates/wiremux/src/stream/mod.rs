@@ -227,11 +227,13 @@ impl StreamDecoder {
 }
 
 /// Open Gemini calls for one stream. `ids[index]` is the id emitted for
-/// that slot. Empty slots are indexes this cursor has not opened.
+/// that slot. `names[index]` is the function name recorded when that slot
+/// opened. Empty slots are indexes this cursor has not opened.
 #[derive(Debug, Default)]
 struct GeminiCallCursor {
     seq: usize,
     ids: Vec<String>,
+    names: Vec<String>,
 }
 
 impl GeminiCallCursor {
@@ -239,6 +241,7 @@ impl GeminiCallCursor {
         Self {
             seq,
             ids: Vec::new(),
+            names: Vec::new(),
         }
     }
 
@@ -259,14 +262,26 @@ impl GeminiCallCursor {
         Some(u32::try_from(self.seq.saturating_sub(1)).unwrap_or(0))
     }
 
-    fn open_call(&mut self, index: u32, id: String) {
+    fn open_call(&mut self, index: u32, id: String, name: String) {
         let Some(index) = usize::try_from(index).ok() else {
             return;
         };
         if self.ids.len() <= index {
             self.ids.resize(index + 1, String::new());
         }
+        if self.names.len() <= index {
+            self.names.resize(index + 1, String::new());
+        }
         self.ids[index] = id;
+        if !name.trim().is_empty() {
+            self.names[index] = name;
+        }
+    }
+
+    /// The count API builds this cursor with [`Self::from_seq`], so `ids`
+    /// is empty even when `seq` is already above zero.
+    fn count_forgot_ids(&self) -> bool {
+        self.seq > 0 && self.ids.iter().all(|id| id.is_empty())
     }
 }
 
@@ -312,7 +327,9 @@ pub fn decode_stream_events(
 /// advances when this frame opens another call.
 ///
 /// A chunk that repeats an open call id stays on that call only through
-/// [`StreamDecoder`]. The count does not remember ids.
+/// [`StreamDecoder`]. When the count is already above zero and the chunk
+/// has an empty name plus a call id, this function returns
+/// [`MapError::Invalid`] instead of opening a call with a blank name.
 pub fn decode_stream_events_seq(
     wire: Wire,
     raw: &RawSse,
@@ -449,8 +466,11 @@ fn decode_with_gemini_cursor(
         {
             out.push(IrStreamEvent::RefusalDelta { text });
         }
-        let add_delta_usage =
+        let finish_delta =
             name == "message_delta" && matches!(first, IrStreamEvent::FinishReason { .. });
+        // Usage still rides on a stop-sequence frame that has no stop reason.
+        let add_delta_usage = finish_delta
+            || (name == "message_delta" && matches!(first, IrStreamEvent::StopSequence { .. }));
         let keep_container = matches!(
             first,
             IrStreamEvent::Usage { .. } | IrStreamEvent::FinishReason { .. }
@@ -469,7 +489,7 @@ fn decode_with_gemini_cursor(
                 });
             }
         }
-        if add_delta_usage
+        if finish_delta
             && let Some(text) = value
                 .pointer("/delta/stop_sequence")
                 .and_then(Value::as_str)
@@ -623,6 +643,9 @@ fn fan_out_gemini_parts(
         }
     }
     if let Some(ev) = gemini::search_entry_from_value(value) {
+        out.push(ev);
+    }
+    if let Some(ev) = gemini::web_search_queries_from_value(value) {
         out.push(ev);
     }
     if let Some(content) = value
@@ -878,6 +901,16 @@ fn gemini_part_events(
         if let Some(index) = cursor.continuation_index(fc, &name)
             && (visible || thought_signature.is_some())
         {
+            let slot = usize::try_from(index).unwrap_or(0);
+            let open_name = cursor.names.get(slot).cloned().unwrap_or_default();
+            let open_id = cursor.ids.get(slot).cloned().unwrap_or_default();
+            if !open_name.is_empty() || !open_id.is_empty() {
+                out.push(IrStreamEvent::OpenToolCall {
+                    name: open_name,
+                    id: open_id,
+                    index,
+                });
+            }
             if let Some(signature) = thought_signature {
                 out.push(IrStreamEvent::ToolCallSignature { signature, index });
             }
@@ -888,11 +921,20 @@ fn gemini_part_events(
                 });
             }
         } else if visible {
+            if cursor.count_forgot_ids()
+                && gemini::gemini_name_missing(&name)
+                && gemini::gemini_real_call_id(fc).is_some()
+            {
+                return Err(MapError::Invalid(
+                    "a chunk that repeats an open call id stays on that call only through StreamDecoder"
+                        .into(),
+                ));
+            }
             let seq = cursor.seq;
             cursor.seq += 1;
             let id = gemini::gemini_call_id(fc, &name, seq)?;
             let index = u32::try_from(seq).unwrap_or(0);
-            cursor.open_call(index, id.clone());
+            cursor.open_call(index, id.clone(), name.clone());
             out.push(IrStreamEvent::ToolCallStart {
                 id,
                 name,
@@ -1374,7 +1416,9 @@ pub(crate) fn event_has_slot(wire: Wire, ev: &IrStreamEvent) -> bool {
                     ))
         }
         IrStreamEvent::Unknown { .. } => matches!(wire, Wire::Messages | Wire::Responses),
-        IrStreamEvent::ToolCallSignature { .. } => wire == Wire::Gemini,
+        IrStreamEvent::ToolCallSignature { .. }
+        | IrStreamEvent::OpenToolCall { .. }
+        | IrStreamEvent::WebSearchQueries { .. } => wire == Wire::Gemini,
         _ => true,
     }
 }
@@ -1394,6 +1438,10 @@ fn messages_protocol_reemits(item_type: &str) -> bool {
 }
 
 /// Encode one IR event into the target dialect's SSE shape.
+///
+/// An event the wire does not support returns [`MapError::Invalid`] and
+/// writes no frame. It does not encode as an empty text delta or as
+/// `response.created`.
 pub fn encode_stream_event(wire: Wire, ev: &IrStreamEvent) -> Result<RawSse, MapError> {
     match ev {
         IrStreamEvent::Unknown { event, raw } => Ok(encode_named(event, raw)),
@@ -2597,6 +2645,211 @@ base_url = "http://127.0.0.1"
     }
 
     #[test]
+    fn gemini_repeated_id_on_the_count_api_does_not_open_a_blank_call() {
+        let profile = gemini_profile();
+        let start = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"ping","args":{}}}]}}]}"#,
+        );
+        let args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"","args":{"q":"x"}},"thoughtSignature":"sig-same-id"}]}}]}"#,
+        );
+        let mut call_seq = 0usize;
+        decode_stream_events_seq(Wire::Gemini, &start, &profile, &mut call_seq).expect("start");
+        assert_eq!(call_seq, 1);
+        let err = decode_stream_events_seq(Wire::Gemini, &args, &profile, &mut call_seq)
+            .expect_err("repeated id");
+        let text = err.to_string();
+        assert!(
+            text.contains("StreamDecoder"),
+            "the error must name StreamDecoder, got {text}"
+        );
+        assert_eq!(call_seq, 1, "the count must stay 1, got {text}");
+
+        let whitespace = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":" ","args":{"q":"x"}}}]}}]}"#,
+        );
+        let err = decode_stream_events_seq(Wire::Gemini, &whitespace, &profile, &mut call_seq)
+            .expect_err("whitespace name");
+        assert!(err.to_string().contains("StreamDecoder"), "{err}");
+        assert_eq!(call_seq, 1);
+
+        let named = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"ping","args":{}}}]}}]}"#,
+        );
+        let again =
+            decode_stream_events_seq(Wire::Gemini, &named, &profile, &mut call_seq).expect("named");
+        assert!(
+            again.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallStart { name, .. } if name == "ping"
+            )),
+            "a chunk that still names the function starts a call, got {again:?}"
+        );
+        assert_eq!(call_seq, 2);
+    }
+
+    #[test]
+    fn gemini_signature_event_names_the_open_call() {
+        let profile = gemini_profile();
+        let start = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"ping","args":{}}}]}}]}"#,
+        );
+        let args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"","args":{"q":"x"}},"thoughtSignature":"sig-same-id"}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        let mut events = decoder
+            .decode(Wire::Gemini, &start, &profile)
+            .expect("start");
+        events.extend(decoder.decode(Wire::Gemini, &args, &profile).expect("args"));
+        assert!(
+            events
+                .iter()
+                .any(|ev| signature_on(ev, 0) == Some("sig-same-id")),
+            "ToolCallSignature stays the signature and the index, got {events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::OpenToolCall { name, id, index: 0 }
+                    if name == "ping" && id == "call-9"
+            )),
+            "the continuation must name the open call, got {events:?}"
+        );
+        let open = events
+            .iter()
+            .find(|ev| matches!(ev, IrStreamEvent::OpenToolCall { .. }))
+            .expect("open call");
+        let raw = encode_stream_event(Wire::Gemini, open).expect("encode open call");
+        let body: Value = serde_json::from_str(&raw.data).expect("json");
+        assert_eq!(
+            body.pointer("/candidates/0/content/parts/0/functionCall/name")
+                .and_then(Value::as_str),
+            Some("ping"),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/candidates/0/content/parts/0/functionCall/id")
+                .and_then(Value::as_str),
+            Some("call-9"),
+            "{body}"
+        );
+
+        let args_only = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"","args":{"n":1}}}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        decoder
+            .decode(Wire::Gemini, &start, &profile)
+            .expect("start");
+        let second = decoder
+            .decode(Wire::Gemini, &args_only, &profile)
+            .expect("args without signature");
+        assert!(
+            second.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::OpenToolCall { name, id, index: 0 }
+                    if name == "ping" && id == "call-9"
+            )),
+            "arguments without a signature still name the open call, got {second:?}"
+        );
+        assert!(
+            !second
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::ToolCallSignature { .. })),
+            "{second:?}"
+        );
+    }
+
+    #[test]
+    fn gemini_web_search_queries_stay_on_the_entry() {
+        let profile = gemini_profile();
+        let raw = frame(
+            None,
+            r#"{"candidates":[{"groundingMetadata":{"webSearchQueries":["query-one"],"searchEntryPoint":{"renderedContent":"<div>search-html</div>"}}}]}"#,
+        );
+        let events = decode_stream_events(Wire::Gemini, &raw, &profile).expect("decode");
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::SearchEntryPoint { rendered_content }
+                    if rendered_content == "<div>search-html</div>"
+            )),
+            "SearchEntryPoint stays the HTML only, got {events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::WebSearchQueries { queries }
+                    if queries == &["query-one".to_string()]
+            )),
+            "webSearchQueries must decode, got {events:?}"
+        );
+        let queries = events
+            .iter()
+            .find(|ev| matches!(ev, IrStreamEvent::WebSearchQueries { .. }))
+            .expect("queries");
+        let raw = encode_stream_event(Wire::Gemini, queries).expect("encode queries");
+        let body: Value = serde_json::from_str(&raw.data).expect("json");
+        assert_eq!(
+            body.pointer("/candidates/0/groundingMetadata/webSearchQueries"),
+            Some(&serde_json::json!(["query-one"])),
+            "{body}"
+        );
+
+        let several = frame(
+            None,
+            r#"{"candidates":[{"groundingMetadata":{"webSearchQueries":["query-one","query-two"]}}]}"#,
+        );
+        let events = decode_stream_events(Wire::Gemini, &several, &profile).expect("two queries");
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::WebSearchQueries { queries }
+                    if queries == &["query-one".to_string(), "query-two".to_string()]
+            )),
+            "query order must stay, got {events:?}"
+        );
+        let blank = frame(
+            None,
+            r#"{"candidates":[{"groundingMetadata":{"webSearchQueries":["", "  "]}}]}"#,
+        );
+        let events = decode_stream_events(Wire::Gemini, &blank, &profile).expect("blank queries");
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::WebSearchQueries { .. })),
+            "blank queries must not become an event, got {events:?}"
+        );
+
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "candidates": [{
+                "groundingMetadata": {
+                    "webSearchQueries": ["query-one"],
+                    "searchEntryPoint": { "renderedContent": "<div>search-html</div>" }
+                }
+            }]
+        }))
+        .expect("json");
+        let complete = crate::stream::decode_response(Wire::Gemini, &bytes, &profile)
+            .expect("complete decode");
+        let mapped =
+            crate::stream::encode_response(Wire::Gemini, &complete).expect("complete encode");
+        assert_eq!(
+            mapped.pointer("/candidates/0/groundingMetadata/webSearchQueries"),
+            Some(&serde_json::json!(["query-one"])),
+            "complete Gemini must keep webSearchQueries, got {mapped}"
+        );
+    }
+
+    #[test]
     fn gemini_argument_chunk_keeps_the_open_call_across_ids() {
         let profile = gemini_profile();
         let parallel = frame(
@@ -3712,6 +3965,138 @@ base_url = "http://127.0.0.1"
         let err = check_index(&serde_json::json!({"index": 99}), "index", 4, "tool call")
             .expect_err("index over cap");
         assert!(err.to_string().contains("exceeds cap"), "{err}");
+    }
+
+    fn messages_profile() -> ResolvedProfile {
+        wiremux_auth::parse_profile_str(
+            r#"
+schema_version = 1
+id = "m"
+wire = "messages"
+base_url = "http://127.0.0.1"
+"#,
+        )
+        .expect("messages profile")
+    }
+
+    #[test]
+    fn messages_stop_sequence_round_trips() {
+        let event = IrStreamEvent::StopSequence {
+            text: "ENDSTOP".into(),
+        };
+        let raw = encode_stream_event(Wire::Messages, &event).expect("encode");
+        assert!(
+            raw.data.contains("\"stop_sequence\":\"ENDSTOP\""),
+            "{raw:?}"
+        );
+        let events =
+            decode_stream_events(Wire::Messages, &raw, &messages_profile()).expect("decode");
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::StopSequence { text } if text == "ENDSTOP"
+            )),
+            "{events:?}"
+        );
+        let with_usage = RawSse {
+            event: Some("message_delta".into()),
+            data: r#"{"type":"message_delta","delta":{"stop_sequence":"ENDSTOP"},"usage":{"output_tokens":3}}"#
+                .into(),
+        };
+        let events =
+            decode_stream_events(Wire::Messages, &with_usage, &messages_profile()).expect("usage");
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::StopSequence { text } if text == "ENDSTOP"
+            )),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::Usage {
+                    completion_tokens: 3,
+                    ..
+                }
+            )),
+            "usage beside a stop sequence must stay, got {events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|ev| matches!(ev, IrStreamEvent::StopSequence { .. }))
+                .count(),
+            1,
+            "the stop text must not be emitted twice, got {events:?}"
+        );
+    }
+
+    #[test]
+    fn unsupported_stream_event_does_not_invent_another_event() {
+        let logprobs = IrStreamEvent::Logprobs {
+            content: serde_json::json!([{"token": "hi", "logprob": -0.1}]),
+            refusal: None,
+        };
+        let audio = IrStreamEvent::AudioDelta {
+            data: "audiobytes".into(),
+        };
+        let diagnostics = IrStreamEvent::Diagnostics {
+            cache_miss_reason: serde_json::json!({"reason": "too-short"}),
+        };
+        assert_unsupported(Wire::Converse, &logprobs, "converse", "Logprobs");
+        assert_unsupported(Wire::Messages, &audio, "messages", "AudioDelta");
+        assert_unsupported(Wire::Responses, &diagnostics, "responses", "Diagnostics");
+
+        let created = IrStreamEvent::Created { unix: 1 };
+        let metadata = IrStreamEvent::Metadata {
+            metadata: std::collections::BTreeMap::from([("user".into(), "ada".into())]),
+        };
+        let moderation = IrStreamEvent::Moderation {
+            input: None,
+            output: None,
+        };
+        for event in [&created, &metadata, &moderation] {
+            assert_unsupported(Wire::Converse, event, "converse", "");
+            assert_unsupported(Wire::Messages, event, "messages", "");
+        }
+        for event in [
+            IrStreamEvent::Container {
+                value: serde_json::json!({"id": "box"}),
+            },
+            IrStreamEvent::ContextManagement {
+                value: serde_json::json!({"edits": []}),
+            },
+            IrStreamEvent::StopSequence { text: "END".into() },
+            IrStreamEvent::SearchEntryPoint {
+                rendered_content: "<div>search-html</div>".into(),
+            },
+            IrStreamEvent::ToolCallSignature {
+                signature: "sig".into(),
+                index: 0,
+            },
+        ] {
+            assert_unsupported(Wire::Responses, &event, "responses", "");
+        }
+    }
+
+    fn assert_unsupported(wire: Wire, event: &IrStreamEvent, wire_name: &str, event_name: &str) {
+        let err = encode_stream_event(wire, event).expect_err("unsupported event");
+        let text = err.to_string();
+        assert!(
+            text.contains(wire_name),
+            "{wire_name} must be named, got {text}"
+        );
+        if !event_name.is_empty() {
+            assert!(
+                text.contains(event_name),
+                "{event_name} must be named, got {text}"
+            );
+        }
+        assert!(
+            !text.contains("text_delta") && !text.contains("response.created"),
+            "the error must not be a frame, got {text}"
+        );
     }
 
     #[test]

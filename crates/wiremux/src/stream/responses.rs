@@ -1192,13 +1192,13 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::ContextManagement { .. }
         | IrStreamEvent::StopSequence { .. }
         | IrStreamEvent::SearchEntryPoint { .. }
-        | IrStreamEvent::ToolCallSignature { .. } => (
-            "response.created",
-            json!({
-                "type": "response.created",
-                "response": { "status": "in_progress" }
-            }),
-        ),
+        | IrStreamEvent::ToolCallSignature { .. }
+        | IrStreamEvent::OpenToolCall { .. }
+        | IrStreamEvent::WebSearchQueries { .. } => {
+            return Err(MapError::Invalid(format!(
+                "responses stream cannot encode {ev:?}"
+            )));
+        }
         IrStreamEvent::Protocol { .. } | IrStreamEvent::Unknown { .. } => {
             return Err(MapError::Invalid(
                 "protocol/unknown events are encoded at the stream root".into(),
