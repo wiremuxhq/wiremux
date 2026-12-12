@@ -476,17 +476,20 @@ fn decode_with_gemini_cursor(
             IrStreamEvent::Usage { .. } | IrStreamEvent::FinishReason { .. }
         );
         if keep_container {
-            let container = if name == "message_start" {
-                value.pointer("/message/container")
+            let event = if name == "message_start" {
+                value
+                    .pointer("/message/container")
+                    .filter(|container| container.is_object())
+                    .map(|container| IrStreamEvent::Container {
+                        value: container.clone(),
+                    })
             } else if name == "message_delta" {
-                value.get("container")
+                messages::message_delta_container(&value)
             } else {
                 None
             };
-            if let Some(container) = container.filter(|container| container.is_object()) {
-                out.push(IrStreamEvent::Container {
-                    value: container.clone(),
-                });
+            if let Some(event) = event {
+                out.push(event);
             }
         }
         if finish_delta
@@ -504,24 +507,18 @@ fn decode_with_gemini_cursor(
                 first,
                 IrStreamEvent::FinishReason { .. } | IrStreamEvent::Usage { .. }
             )
-            && let Some(managed) = value.get("context_management").filter(|v| v.is_object())
+            && let Some(managed) = messages::message_delta_context(&value)
         {
-            out.push(IrStreamEvent::ContextManagement {
-                value: managed.clone(),
-            });
+            out.push(managed);
         }
         if name == "message_delta"
             && matches!(
                 first,
                 IrStreamEvent::FinishReason { .. } | IrStreamEvent::Usage { .. }
             )
-            && let Some(reason) = value
-                .pointer("/diagnostics/cache_miss_reason")
-                .filter(|reason| reason.is_object())
+            && let Some(diagnostics) = messages::message_delta_diagnostics(&value)
         {
-            out.push(IrStreamEvent::Diagnostics {
-                cache_miss_reason: reason.clone(),
-            });
+            out.push(diagnostics);
         }
         out.push(first);
         if let Some(usage) = usage {
@@ -898,9 +895,14 @@ fn gemini_part_events(
         // open call uses that call. A thoughtSignature on that part
         // stays on the open call. A chunk that still has a function
         // name starts a new call.
-        if let Some(index) = cursor.continuation_index(fc, &name)
+        if let Some(mut index) = cursor.continuation_index(fc, &name)
             && (visible || thought_signature.is_some())
         {
+            if gemini::gemini_real_call_id(fc).is_none()
+                && let Some(written) = gemini::written_part_index(part)?
+            {
+                index = written;
+            }
             let slot = usize::try_from(index).unwrap_or(0);
             let open_name = cursor.names.get(slot).cloned().unwrap_or_default();
             let open_id = cursor.ids.get(slot).cloned().unwrap_or_default();
@@ -1439,9 +1441,11 @@ fn messages_protocol_reemits(item_type: &str) -> bool {
 
 /// Encode one IR event into the target dialect's SSE shape.
 ///
-/// An event the wire does not support returns [`MapError::Invalid`] and
-/// writes no frame. It does not encode as an empty text delta or as
-/// `response.created`.
+/// An event the destination wire cannot represent returns
+/// [`MapError::Invalid`]. Chat `StopSequence`, Messages `SearchEntryPoint`,
+/// Converse `SearchEntryPoint`, and Gemini `Created` are that error.
+/// The function does not report it by encoding an empty `choices` list,
+/// an empty `message_delta`, `{}`, or an empty `candidates` list.
 pub fn encode_stream_event(wire: Wire, ev: &IrStreamEvent) -> Result<RawSse, MapError> {
     match ev {
         IrStreamEvent::Unknown { event, raw } => Ok(encode_named(event, raw)),
@@ -1495,6 +1499,10 @@ pub fn encode_stream_event(wire: Wire, ev: &IrStreamEvent) -> Result<RawSse, Map
             ))),
         },
     }
+}
+
+pub(super) fn stream_cannot_encode(wire: &str, ev: &IrStreamEvent) -> MapError {
+    MapError::Invalid(format!("{wire} stream cannot encode {ev:?}"))
 }
 
 fn responses_output_item(item_type: &str, payload: &Value) -> bool {
@@ -2728,10 +2736,9 @@ base_url = "http://127.0.0.1"
             .expect("open call");
         let raw = encode_stream_event(Wire::Gemini, open).expect("encode open call");
         let body: Value = serde_json::from_str(&raw.data).expect("json");
-        assert_eq!(
+        assert!(
             body.pointer("/candidates/0/content/parts/0/functionCall/name")
-                .and_then(Value::as_str),
-            Some("ping"),
+                .is_none(),
             "{body}"
         );
         assert_eq!(
@@ -2766,6 +2773,636 @@ base_url = "http://127.0.0.1"
                 .any(|ev| matches!(ev, IrStreamEvent::ToolCallSignature { .. })),
             "{second:?}"
         );
+    }
+
+    #[derive(Clone, Copy)]
+    enum WireKind {
+        Chat,
+        Messages,
+        Responses,
+        Gemini,
+        Converse,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum EventContract {
+        Invalid,
+        RoundTrip,
+        Keep,
+        Continuation,
+    }
+
+    fn catalog_wire(name: &str) -> Option<Wire> {
+        match name {
+            "chat-completions" => Some(Wire::ChatCompletions),
+            "messages" => Some(Wire::Messages),
+            "responses" => Some(Wire::Responses),
+            "gemini" => Some(Wire::Gemini),
+            "converse" => Some(Wire::Converse),
+            _ => None,
+        }
+    }
+
+    fn contract_kind(wire: Wire) -> Option<WireKind> {
+        match wire {
+            Wire::ChatCompletions => Some(WireKind::Chat),
+            Wire::Messages => Some(WireKind::Messages),
+            Wire::Responses => Some(WireKind::Responses),
+            Wire::Gemini => Some(WireKind::Gemini),
+            Wire::Converse => Some(WireKind::Converse),
+            _ => None,
+        }
+    }
+
+    fn contract_profile(wire: &str) -> ResolvedProfile {
+        wiremux_auth::parse_profile_str(&format!(
+            "schema_version = 1\nid = \"t\"\nwire = \"{wire}\"\nbase_url = \"http://127.0.0.1\"\n"
+        ))
+        .unwrap_or_else(|_| panic!("profile {wire}"))
+    }
+
+    fn contract_samples() -> Vec<IrStreamEvent> {
+        vec![
+            IrStreamEvent::TextDelta { text: "hi".into() },
+            IrStreamEvent::RefusalDelta { text: "no".into() },
+            IrStreamEvent::ReasoningDelta {
+                text: "because".into(),
+            },
+            IrStreamEvent::ReasoningSignature {
+                signature: "rsig".into(),
+            },
+            IrStreamEvent::ToolCallStart {
+                id: "call-1".into(),
+                name: "ping".into(),
+                thought_signature: None,
+                index: 0,
+            },
+            IrStreamEvent::ToolCallArgDelta {
+                delta: r#"{"q":"x"}"#.into(),
+                index: 0,
+            },
+            IrStreamEvent::ToolCallEnd,
+            IrStreamEvent::AnnotationAdded {
+                annotation: serde_json::json!({
+                    "type": "url_citation",
+                    "url": "https://example.com"
+                }),
+            },
+            IrStreamEvent::SearchEntryPoint {
+                rendered_content: "<div>search-html</div>".into(),
+            },
+            IrStreamEvent::AudioDelta {
+                data: "audiobytes".into(),
+            },
+            IrStreamEvent::ImageDelta {
+                media_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            },
+            IrStreamEvent::AudioTranscriptDelta {
+                text: "heard".into(),
+            },
+            IrStreamEvent::CustomToolCallStart {
+                id: "call-2".into(),
+                name: "custom".into(),
+                index: 0,
+            },
+            IrStreamEvent::CustomToolCallInputDelta {
+                delta: r#"{"n":1}"#.into(),
+                index: 0,
+            },
+            IrStreamEvent::Logprobs {
+                content: serde_json::json!([{"token": "hi", "logprob": -0.1}]),
+                refusal: None,
+            },
+            IrStreamEvent::Created { unix: 10 },
+            IrStreamEvent::ServiceTier {
+                tier: "priority".into(),
+            },
+            IrStreamEvent::Metadata {
+                metadata: std::collections::BTreeMap::from([("user".into(), "ada".into())]),
+            },
+            IrStreamEvent::Moderation {
+                input: Some(serde_json::json!({"flagged": false})),
+                output: None,
+            },
+            IrStreamEvent::Diagnostics {
+                cache_miss_reason: serde_json::json!("cold"),
+            },
+            IrStreamEvent::Container {
+                value: serde_json::json!({"id": "box"}),
+            },
+            IrStreamEvent::ContextManagement {
+                value: serde_json::json!({"edits": []}),
+            },
+            IrStreamEvent::StopSequence { text: "END".into() },
+            IrStreamEvent::Usage {
+                prompt_tokens: 3,
+                completion_tokens: 4,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                audio_tokens: 0,
+                completion_audio_tokens: 0,
+                inference_geo: None,
+            },
+            IrStreamEvent::FinishReason {
+                reason: "stop".into(),
+                vendor: None,
+            },
+            IrStreamEvent::Protocol {
+                item_type: "system_fingerprint".into(),
+                payload: serde_json::json!("fp_test"),
+            },
+            IrStreamEvent::Unknown {
+                event: "ping".into(),
+                raw: serde_json::json!({"type": "ping"}),
+            },
+            IrStreamEvent::Done,
+            IrStreamEvent::ToolCallSignature {
+                signature: "sig".into(),
+                index: 1,
+            },
+            IrStreamEvent::OpenToolCall {
+                name: "ping".into(),
+                id: "call-9".into(),
+                index: 0,
+            },
+            IrStreamEvent::WebSearchQueries {
+                queries: vec!["query-one".into()],
+            },
+        ]
+    }
+
+    /// No wildcard on [`IrStreamEvent`]. A new variant does not compile here.
+    fn stream_event_contract(kind: WireKind, ev: &IrStreamEvent) -> EventContract {
+        use EventContract::{Continuation, Invalid, Keep, RoundTrip};
+        use WireKind::{Chat, Converse, Gemini, Messages, Responses};
+        match (kind, ev) {
+            (
+                Chat | Messages | Responses | Gemini | Converse,
+                IrStreamEvent::TextDelta { .. }
+                | IrStreamEvent::ReasoningDelta { .. }
+                | IrStreamEvent::ReasoningSignature { .. }
+                | IrStreamEvent::ToolCallStart { .. }
+                | IrStreamEvent::ToolCallArgDelta { .. }
+                | IrStreamEvent::AnnotationAdded { .. }
+                | IrStreamEvent::ImageDelta { .. }
+                | IrStreamEvent::Usage { .. }
+                | IrStreamEvent::ServiceTier { .. },
+            ) => RoundTrip,
+            (Converse, IrStreamEvent::RefusalDelta { .. }) => Keep,
+            (Chat | Messages | Responses | Gemini, IrStreamEvent::RefusalDelta { .. }) => RoundTrip,
+            (Responses, IrStreamEvent::ToolCallEnd) => RoundTrip,
+            (Chat | Messages | Gemini | Converse, IrStreamEvent::ToolCallEnd) => Keep,
+            (Gemini, IrStreamEvent::SearchEntryPoint { .. }) => RoundTrip,
+            (Chat | Messages | Responses | Converse, IrStreamEvent::SearchEntryPoint { .. }) => {
+                Invalid
+            }
+            (Messages, IrStreamEvent::AudioDelta { .. }) => Invalid,
+            (Chat | Responses | Gemini | Converse, IrStreamEvent::AudioDelta { .. }) => RoundTrip,
+            (
+                Chat | Responses,
+                IrStreamEvent::AudioTranscriptDelta { .. }
+                | IrStreamEvent::CustomToolCallStart { .. }
+                | IrStreamEvent::CustomToolCallInputDelta { .. },
+            ) => RoundTrip,
+            (
+                Messages | Gemini | Converse,
+                IrStreamEvent::AudioTranscriptDelta { .. }
+                | IrStreamEvent::CustomToolCallStart { .. }
+                | IrStreamEvent::CustomToolCallInputDelta { .. },
+            ) => Keep,
+            (Messages | Converse, IrStreamEvent::Logprobs { .. }) => Invalid,
+            (Chat | Responses | Gemini, IrStreamEvent::Logprobs { .. }) => RoundTrip,
+            (Chat | Responses, IrStreamEvent::Created { .. }) => RoundTrip,
+            (Messages | Gemini | Converse, IrStreamEvent::Created { .. }) => Invalid,
+            (
+                Chat | Responses,
+                IrStreamEvent::Metadata { .. } | IrStreamEvent::Moderation { .. },
+            ) => RoundTrip,
+            (
+                Messages | Gemini | Converse,
+                IrStreamEvent::Metadata { .. } | IrStreamEvent::Moderation { .. },
+            ) => Invalid,
+            (Messages, IrStreamEvent::Diagnostics { .. }) => RoundTrip,
+            (Chat | Responses | Gemini | Converse, IrStreamEvent::Diagnostics { .. }) => Invalid,
+            (Messages, IrStreamEvent::Container { .. }) => RoundTrip,
+            (Chat | Responses | Gemini | Converse, IrStreamEvent::Container { .. }) => Invalid,
+            (Messages, IrStreamEvent::ContextManagement { .. }) => RoundTrip,
+            (Chat | Responses | Gemini | Converse, IrStreamEvent::ContextManagement { .. }) => {
+                Invalid
+            }
+            (Messages, IrStreamEvent::StopSequence { .. }) => RoundTrip,
+            (Chat | Responses | Gemini | Converse, IrStreamEvent::StopSequence { .. }) => Invalid,
+            (Responses, IrStreamEvent::FinishReason { .. }) => Keep,
+            (Chat | Messages | Gemini | Converse, IrStreamEvent::FinishReason { .. }) => RoundTrip,
+            (Chat, IrStreamEvent::Protocol { .. }) => RoundTrip,
+            (Messages | Responses | Gemini | Converse, IrStreamEvent::Protocol { .. }) => Keep,
+            (Chat | Messages | Responses | Gemini | Converse, IrStreamEvent::Unknown { .. }) => {
+                Keep
+            }
+            (Chat | Messages | Responses, IrStreamEvent::Done) => RoundTrip,
+            (Gemini | Converse, IrStreamEvent::Done) => Keep,
+            (Gemini, IrStreamEvent::ToolCallSignature { .. }) => RoundTrip,
+            (Chat | Messages | Responses | Converse, IrStreamEvent::ToolCallSignature { .. }) => {
+                Invalid
+            }
+            (Gemini, IrStreamEvent::OpenToolCall { .. }) => Continuation,
+            (Chat | Messages | Responses | Converse, IrStreamEvent::OpenToolCall { .. }) => Invalid,
+            (Gemini, IrStreamEvent::WebSearchQueries { .. }) => RoundTrip,
+            (Chat | Messages | Responses | Converse, IrStreamEvent::WebSearchQueries { .. }) => {
+                Invalid
+            }
+        }
+    }
+
+    fn empty_shell(wire: Wire, data: &str) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(data) else {
+            return false;
+        };
+        if !value.is_object() {
+            return false;
+        }
+        match wire {
+            Wire::ChatCompletions => {
+                value
+                    .get("choices")
+                    .and_then(Value::as_array)
+                    .is_some_and(|choices| choices.is_empty())
+                    && ![
+                        "created",
+                        "service_tier",
+                        "metadata",
+                        "moderation",
+                        "usage",
+                        "system_fingerprint",
+                    ]
+                    .iter()
+                    .any(|key| value.get(*key).is_some())
+            }
+            Wire::Messages => messages_empty_shell(&value),
+            Wire::Converse => {
+                value == serde_json::json!({}) || value == serde_json::json!({"metadata": {}})
+            }
+            Wire::Gemini => value == serde_json::json!({"candidates": []}),
+            Wire::Responses => value == serde_json::json!({}),
+            _ => false,
+        }
+    }
+
+    fn messages_empty_shell(value: &Value) -> bool {
+        if value.get("type").and_then(Value::as_str) == Some("content_block_delta") {
+            return value.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta")
+                && value.pointer("/delta/text").and_then(Value::as_str) == Some("");
+        }
+        if value.get("type").and_then(Value::as_str) != Some("message_delta") {
+            return false;
+        }
+        let delta_empty = value.get("delta") == Some(&serde_json::json!({}));
+        let stop_sequence = value
+            .pointer("/delta/stop_sequence")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty());
+        let stop_reason = value
+            .pointer("/delta/stop_reason")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty());
+        delta_empty
+            && value.get("usage").is_none()
+            && value.get("diagnostics").is_none()
+            && value.get("container").is_none()
+            && value.get("context_management").is_none()
+            && !stop_sequence
+            && !stop_reason
+    }
+
+    fn same_variant(left: &IrStreamEvent, right: &IrStreamEvent) -> bool {
+        std::mem::discriminant(left) == std::mem::discriminant(right)
+    }
+
+    #[test]
+    fn unsupported_stream_event_is_an_error() {
+        let stop = IrStreamEvent::StopSequence { text: "END".into() };
+        let search = IrStreamEvent::SearchEntryPoint {
+            rendered_content: "<div>search-html</div>".into(),
+        };
+        let created = IrStreamEvent::Created { unix: 10 };
+        assert_unsupported(
+            Wire::ChatCompletions,
+            &stop,
+            "chat-completions",
+            "StopSequence",
+        );
+        assert_unsupported(Wire::Messages, &search, "messages", "SearchEntryPoint");
+        assert_unsupported(Wire::Converse, &search, "converse", "SearchEntryPoint");
+        assert_unsupported(Wire::Gemini, &created, "gemini", "Created");
+        let err = StreamEncoder::new(Wire::Gemini)
+            .push(created)
+            .expect_err("gemini encoder");
+        assert!(err.to_string().contains("gemini"), "{err}");
+    }
+
+    #[test]
+    fn stream_event_contract_matches_encode() {
+        let samples = contract_samples();
+        for name in Wire::NAMES {
+            let wire = catalog_wire(name).unwrap_or_else(|| panic!("{name} has no contract kind"));
+            let kind = contract_kind(wire).unwrap_or_else(|| panic!("{name} is unset"));
+            let profile = contract_profile(name);
+            for sample in &samples {
+                let contract = stream_event_contract(kind, sample);
+                let encoded = encode_stream_event(wire, sample);
+                match contract {
+                    EventContract::Invalid => {
+                        let err = match encoded {
+                            Err(err) => err,
+                            Ok(raw) => panic!("{name} {sample:?} encoded {raw:?}"),
+                        };
+                        let text = err.to_string();
+                        assert!(
+                            matches!(err, MapError::Invalid(_)) && text.contains(wire.as_str()),
+                            "{name} {sample:?} => {text}"
+                        );
+                    }
+                    EventContract::RoundTrip => {
+                        let raw = encoded.unwrap_or_else(|_| panic!("{name} {sample:?}"));
+                        assert!(!empty_shell(wire, &raw.data), "{name} {sample:?} {raw:?}");
+                        let events = if matches!(
+                            (wire, sample),
+                            (Wire::Gemini, IrStreamEvent::ToolCallSignature { .. })
+                        ) {
+                            let mut call_seq = 1usize;
+                            let events =
+                                decode_stream_events_seq(wire, &raw, &profile, &mut call_seq)
+                                    .unwrap_or_else(|err| panic!("{name} {sample:?}: {err}"));
+                            assert!(
+                                events.iter().any(|event| matches!(
+                                    event,
+                                    IrStreamEvent::ToolCallSignature {
+                                        signature,
+                                        index: 1
+                                    } if signature == "sig"
+                                )),
+                                "{name} {events:?}"
+                            );
+                            assert_eq!(call_seq, 1);
+                            events
+                        } else {
+                            decode_stream_events(wire, &raw, &profile)
+                                .unwrap_or_else(|err| panic!("{name} {sample:?}: {err}"))
+                        };
+                        assert!(
+                            events.iter().any(|event| same_variant(event, sample)),
+                            "{name} {sample:?} decoded {events:?}"
+                        );
+                    }
+                    EventContract::Keep => {
+                        let raw = encoded.unwrap_or_else(|_| panic!("{name} {sample:?}"));
+                        assert!(!empty_shell(wire, &raw.data), "{name} {sample:?} {raw:?}");
+                    }
+                    EventContract::Continuation => {
+                        let raw = encoded.unwrap_or_else(|_| panic!("{name} {sample:?}"));
+                        assert!(!empty_shell(wire, &raw.data), "{name} {sample:?} {raw:?}");
+                        let body: Value = serde_json::from_str(&raw.data).expect("json");
+                        assert!(
+                            body.pointer("/candidates/0/content/parts/0/functionCall/name")
+                                .is_none(),
+                            "{body}"
+                        );
+                        assert_eq!(
+                            body.pointer("/candidates/0/content/parts/0/functionCall/id")
+                                .and_then(Value::as_str),
+                            Some("call-9"),
+                            "{body}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum TierPolicy {
+        Passthrough,
+        Closed,
+        Unset,
+    }
+
+    fn service_tier_policy(wire: Wire) -> TierPolicy {
+        match wire {
+            Wire::ChatCompletions | Wire::Responses => TierPolicy::Passthrough,
+            Wire::Messages | Wire::Gemini | Wire::Converse => TierPolicy::Closed,
+            _ => TierPolicy::Unset,
+        }
+    }
+
+    fn assert_tier_error(wire: Wire, tier: &str) {
+        let event = IrStreamEvent::ServiceTier { tier: tier.into() };
+        let err = encode_stream_event(wire, &event).expect_err(tier);
+        assert!(
+            matches!(err, MapError::Invalid(_)) && err.to_string().contains(wire.as_str()),
+            "{wire:?} {tier} {err}"
+        );
+        let err = StreamEncoder::new(wire).push(event).expect_err("encoder");
+        assert!(
+            err.to_string().contains(wire.as_str()),
+            "{wire:?} {tier} {err}"
+        );
+    }
+
+    #[test]
+    fn unrecognized_service_tier_is_an_error() {
+        for wire in [Wire::Messages, Wire::Gemini, Wire::Converse] {
+            assert_tier_error(wire, "scale");
+        }
+        let raw = encode_stream_event(
+            Wire::Messages,
+            &IrStreamEvent::ServiceTier {
+                tier: "default".into(),
+            },
+        )
+        .expect("messages default");
+        assert!(
+            raw.data.contains("\"service_tier\":\"standard\""),
+            "{raw:?}"
+        );
+    }
+
+    #[test]
+    fn service_tier_policy_covers_every_wire() {
+        for name in Wire::NAMES {
+            let wire = catalog_wire(name).unwrap_or_else(|| panic!("{name}"));
+            assert_ne!(service_tier_policy(wire), TierPolicy::Unset, "{name}");
+            let profile = contract_profile(name);
+            match service_tier_policy(wire) {
+                TierPolicy::Closed => {
+                    for tier in ["scale", "not-a-tier", ""] {
+                        assert_tier_error(wire, tier);
+                    }
+                }
+                TierPolicy::Passthrough => {
+                    let event = IrStreamEvent::ServiceTier {
+                        tier: "scale".into(),
+                    };
+                    let raw = encode_stream_event(wire, &event).expect(name);
+                    assert!(raw.data.contains("scale"), "{name} {raw:?}");
+                    assert!(!empty_shell(wire, &raw.data), "{name} {raw:?}");
+                    let events = decode_stream_events(wire, &raw, &profile).expect(name);
+                    assert!(
+                        events.iter().any(|event| matches!(
+                            event,
+                            IrStreamEvent::ServiceTier { tier } if tier == "scale"
+                        )),
+                        "{name} {events:?}"
+                    );
+                }
+                TierPolicy::Unset => panic!("{name}"),
+            }
+        }
+        for (tier, needle) in [
+            ("default", "standard"),
+            ("standard", "standard"),
+            ("priority", "priority"),
+        ] {
+            let raw = encode_stream_event(
+                Wire::Messages,
+                &IrStreamEvent::ServiceTier { tier: tier.into() },
+            )
+            .expect(tier);
+            assert!(
+                raw.data.contains(&format!("\"service_tier\":\"{needle}\"")),
+                "{tier} {raw:?}"
+            );
+        }
+        let raw = encode_stream_event(
+            Wire::Gemini,
+            &IrStreamEvent::ServiceTier {
+                tier: "default".into(),
+            },
+        )
+        .expect("gemini default");
+        assert!(raw.data.contains("\"serviceTier\":\"standard\""), "{raw:?}");
+        let raw = encode_stream_event(
+            Wire::Converse,
+            &IrStreamEvent::ServiceTier {
+                tier: "auto".into(),
+            },
+        )
+        .expect("converse auto");
+        assert!(raw.data.contains("\"type\":\"default\""), "{raw:?}");
+        assert_tier_error(Wire::Messages, "batch");
+        assert_tier_error(Wire::Gemini, "batch");
+        assert_tier_error(Wire::Converse, "standard");
+    }
+
+    #[test]
+    fn encoded_tool_call_signature_keeps_its_index() {
+        let profile = gemini_profile();
+        let event = IrStreamEvent::ToolCallSignature {
+            signature: "sig".into(),
+            index: 1,
+        };
+        let raw = encode_stream_event(Wire::Gemini, &event).expect("encode");
+        let mut call_seq = 1usize;
+        let events =
+            decode_stream_events_seq(Wire::Gemini, &raw, &profile, &mut call_seq).expect("decode");
+        assert!(
+            events.iter().any(|decoded| matches!(
+                decoded,
+                IrStreamEvent::ToolCallSignature { signature, index: 1 }
+                    if signature == "sig"
+            )),
+            "{events:?}"
+        );
+        assert_eq!(call_seq, 1);
+
+        let with_id = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":""},"thoughtSignature":"sig"}]}}]}"#,
+        );
+        let err = decode_stream_events_seq(Wire::Gemini, &with_id, &profile, &mut call_seq)
+            .expect_err("empty name plus id");
+        assert!(err.to_string().contains("StreamDecoder"), "{err}");
+        assert_eq!(call_seq, 1);
+
+        let bare = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":""},"thoughtSignature":"sig-bare"}]}}]}"#,
+        );
+        let events =
+            decode_stream_events_seq(Wire::Gemini, &bare, &profile, &mut call_seq).expect("bare");
+        assert!(
+            events.iter().any(|decoded| matches!(
+                decoded,
+                IrStreamEvent::ToolCallSignature { signature, index: 0 }
+                    if signature == "sig-bare"
+            )),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn encoded_open_tool_call_stays_on_the_open_call() {
+        let profile = gemini_profile();
+        let start = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"ping","args":{}}}]}}]}"#,
+        );
+        let args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":""}}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        decoder
+            .decode(Wire::Gemini, &start, &profile)
+            .expect("start");
+        let continued = decoder.decode(Wire::Gemini, &args, &profile).expect("args");
+        let open = continued
+            .iter()
+            .find(|event| matches!(event, IrStreamEvent::OpenToolCall { .. }))
+            .expect("open call");
+        let raw = encode_stream_event(Wire::Gemini, open).expect("encode open call");
+        let again = decoder
+            .decode(Wire::Gemini, &raw, &profile)
+            .expect("encoded continuation");
+        assert!(
+            !again
+                .iter()
+                .any(|event| matches!(event, IrStreamEvent::ToolCallStart { .. })),
+            "{again:?}"
+        );
+        assert!(
+            again.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::OpenToolCall { name, id, index: 0 }
+                    if name == "ping" && id == "call-9"
+            )),
+            "{again:?}"
+        );
+
+        let event = IrStreamEvent::OpenToolCall {
+            name: "ping".into(),
+            id: "call-9".into(),
+            index: 0,
+        };
+        let encoded = encode_stream_event(Wire::Gemini, &event).expect("one-shot");
+        let body: Value = serde_json::from_str(&encoded.data).expect("json");
+        assert!(
+            body.pointer("/candidates/0/content/parts/0/functionCall/name")
+                .is_none(),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/candidates/0/content/parts/0/functionCall/id")
+                .and_then(Value::as_str),
+            Some("call-9"),
+            "{body}"
+        );
+        let frames = StreamEncoder::new(Wire::Gemini)
+            .push(event)
+            .expect("fresh encoder");
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0].data, encoded.data);
     }
 
     #[test]

@@ -106,6 +106,11 @@ pub(super) fn decode(name: &str, value: &Value) -> Result<Option<IrStreamEvent>,
                 }))
             } else if let Some(usage) = value.get("usage").filter(|v| v.is_object()) {
                 Ok(Some(usage::from_anthropic(usage)))
+            } else if let Some(event) = message_delta_diagnostics(value)
+                .or_else(|| message_delta_container(value))
+                .or_else(|| message_delta_context(value))
+            {
+                Ok(Some(event))
             } else {
                 Ok(Some(protocol(name, value)))
             }
@@ -192,6 +197,36 @@ fn block_index(value: &Value) -> u32 {
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(0)
+}
+
+/// `diagnostics.cache_miss_reason` when it is present and not null.
+/// A string and an object both count. Complete-body decode still
+/// requires an object and does not call this.
+pub(super) fn message_delta_diagnostics(value: &Value) -> Option<IrStreamEvent> {
+    let reason = value
+        .pointer("/diagnostics/cache_miss_reason")
+        .filter(|reason| !reason.is_null())?;
+    Some(IrStreamEvent::Diagnostics {
+        cache_miss_reason: reason.clone(),
+    })
+}
+
+pub(super) fn message_delta_container(value: &Value) -> Option<IrStreamEvent> {
+    let container = value
+        .get("container")
+        .filter(|container| container.is_object())?;
+    Some(IrStreamEvent::Container {
+        value: container.clone(),
+    })
+}
+
+pub(super) fn message_delta_context(value: &Value) -> Option<IrStreamEvent> {
+    let managed = value
+        .get("context_management")
+        .filter(|managed| managed.is_object())?;
+    Some(IrStreamEvent::ContextManagement {
+        value: managed.clone(),
+    })
 }
 
 pub(super) fn stop_details_explanation(value: &Value) -> Option<String> {
@@ -308,14 +343,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                     }
                 }),
             ),
-            None => (
-                "content_block_delta",
-                json!({
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": { "type": "text_delta", "text": "" }
-                }),
-            ),
+            None => return Err(super::stream_cannot_encode("messages", ev)),
         },
         IrStreamEvent::ImageDelta { media_type, data } => (
             "content_block_start",
@@ -337,9 +365,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::Created { .. }
         | IrStreamEvent::Metadata { .. }
         | IrStreamEvent::Moderation { .. } => {
-            return Err(MapError::Invalid(format!(
-                "messages stream cannot encode {ev:?}"
-            )));
+            return Err(super::stream_cannot_encode("messages", ev));
         }
         IrStreamEvent::ToolCallEnd => (
             "content_block_stop",
@@ -394,14 +420,11 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                 "delta": { "stop_sequence": text }
             }),
         ),
-        IrStreamEvent::SearchEntryPoint { .. } | IrStreamEvent::ToolCallSignature { .. } => (
-            "message_delta",
-            json!({ "type": "message_delta", "delta": {} }),
-        ),
-        IrStreamEvent::OpenToolCall { .. } | IrStreamEvent::WebSearchQueries { .. } => {
-            return Err(MapError::Invalid(format!(
-                "messages stream cannot encode {ev:?}"
-            )));
+        IrStreamEvent::SearchEntryPoint { .. }
+        | IrStreamEvent::ToolCallSignature { .. }
+        | IrStreamEvent::OpenToolCall { .. }
+        | IrStreamEvent::WebSearchQueries { .. } => {
+            return Err(super::stream_cannot_encode("messages", ev));
         }
         IrStreamEvent::ContextManagement { value } => (
             "message_delta",
@@ -446,7 +469,10 @@ pub(super) fn service_tier_from_usage(usage: &Value) -> Option<String> {
 }
 
 /// Dest Messages Usage `service_tier` is `standard` | `priority` | `batch`.
+/// That list is destination spellings, not the inputs of this function.
 /// Dest Chat `priority` is 1:1; dest Chat `default` maps to `standard`.
+/// A tier outside the wire's set is `MapError::Invalid`, not an empty
+/// text delta or an empty metadata object.
 pub(super) fn usage_service_tier_to_messages(tier: &str) -> Option<String> {
     match tier.trim().to_ascii_lowercase().as_str() {
         "priority" => Some("priority".into()),
@@ -467,6 +493,8 @@ pub(super) fn encode_stop_reason(reason: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use crate::ir::IrStreamEvent;
+
     use super::{annotation_from_messages_citation, citation_from_annotation, encode_stop_reason};
 
     #[test]
@@ -491,6 +519,102 @@ mod tests {
         assert_eq!(
             back.get("url").and_then(|v| v.as_str()),
             Some("https://example.com")
+        );
+    }
+
+    fn messages_profile() -> wiremux_auth::ResolvedProfile {
+        wiremux_auth::parse_profile_str(
+            r#"
+schema_version = 1
+id = "m"
+wire = "messages"
+base_url = "http://127.0.0.1"
+"#,
+        )
+        .expect("messages profile")
+    }
+
+    fn round_trip(event: &IrStreamEvent) -> Vec<IrStreamEvent> {
+        let raw =
+            super::super::encode_stream_event(wiremux_auth::Wire::Messages, event).expect("encode");
+        super::super::decode_stream_events(wiremux_auth::Wire::Messages, &raw, &messages_profile())
+            .expect("decode")
+    }
+
+    #[test]
+    fn messages_delta_keeps_diagnostics_container_and_context() {
+        let diagnostics = round_trip(&IrStreamEvent::Diagnostics {
+            cache_miss_reason: serde_json::json!("cold"),
+        });
+        assert!(
+            matches!(
+                diagnostics.as_slice(),
+                [IrStreamEvent::Diagnostics { cache_miss_reason }]
+                    if cache_miss_reason.as_str() == Some("cold")
+            ),
+            "{diagnostics:?}"
+        );
+
+        let container = round_trip(&IrStreamEvent::Container {
+            value: serde_json::json!({"id": "box"}),
+        });
+        assert!(
+            matches!(
+                container.as_slice(),
+                [IrStreamEvent::Container { value }] if value["id"] == "box"
+            ),
+            "{container:?}"
+        );
+
+        let managed = round_trip(&IrStreamEvent::ContextManagement {
+            value: serde_json::json!({"edits": []}),
+        });
+        assert!(
+            matches!(
+                managed.as_slice(),
+                [IrStreamEvent::ContextManagement { value }] if value["edits"].as_array().is_some()
+            ),
+            "{managed:?}"
+        );
+
+        let stop = round_trip(&IrStreamEvent::StopSequence { text: "END".into() });
+        assert!(
+            matches!(
+                stop.as_slice(),
+                [IrStreamEvent::StopSequence { text }] if text == "END"
+            ),
+            "{stop:?}"
+        );
+
+        let both = super::super::RawSse {
+            event: Some("message_delta".into()),
+            data: r#"{"type":"message_delta","delta":{},"usage":{"output_tokens":4},"diagnostics":{"cache_miss_reason":"cold"}}"#
+                .into(),
+        };
+        let events = super::super::decode_stream_events(
+            wiremux_auth::Wire::Messages,
+            &both,
+            &messages_profile(),
+        )
+        .expect("usage and diagnostics");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    IrStreamEvent::Diagnostics { cache_miss_reason },
+                    IrStreamEvent::Usage {
+                        completion_tokens: 4,
+                        ..
+                    },
+                ] if cache_miss_reason.as_str() == Some("cold")
+            ),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, IrStreamEvent::Protocol { .. })),
+            "{events:?}"
         );
     }
 

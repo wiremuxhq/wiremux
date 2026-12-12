@@ -56,16 +56,16 @@ fn remap(upstream: Wire, client: Wire, frames: &[RawSse]) -> Result<Vec<RawSse>,
             if !has_slot(client, &ev) {
                 continue;
             }
-            out.extend(encoder.push(ev).expect("encode"));
+            out.extend(encoder.push(ev)?);
         }
     }
     for ev in assembler.flush() {
         if !has_slot(client, &ev) {
             continue;
         }
-        out.extend(encoder.push(ev).expect("encode flush"));
+        out.extend(encoder.push(ev)?);
     }
-    out.extend(encoder.finish().expect("finish"));
+    out.extend(encoder.finish()?);
     Ok(out)
 }
 
@@ -244,8 +244,28 @@ fn grammar_matrix_upstream_goldens_to_each_client() {
         let frames = RawSse::parse_all(&golden(name)).expect("parse golden SSE");
         assert!(!frames.is_empty(), "{name} parsed no frames");
         for client in CLIENTS {
-            let mapped = remap(*upstream, *client, &frames).expect("decode golden");
-            check_grammar(*client, &mapped);
+            // Chat goldens carry `created`. Gemini has no slot for that
+            // event, so the remap stops instead of writing an empty
+            // candidate list. Every other cell still has to parse.
+            let created_has_no_gemini_slot = *client == Wire::Gemini && name.starts_with("chat_");
+            match remap(*upstream, *client, &frames) {
+                Ok(mapped) => {
+                    assert!(
+                        !created_has_no_gemini_slot,
+                        "{name} -> Gemini encoded Created"
+                    );
+                    check_grammar(*client, &mapped);
+                }
+                Err(err) => {
+                    let text = err.to_string();
+                    assert!(
+                        created_has_no_gemini_slot
+                            && text.contains("cannot encode")
+                            && text.contains("Created"),
+                        "{name} -> {client:?}: {text}"
+                    );
+                }
+            }
         }
     }
 }

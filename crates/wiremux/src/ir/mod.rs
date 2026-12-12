@@ -697,15 +697,19 @@ pub enum IrStreamEvent {
         input: Option<serde_json::Value>,
         output: Option<serde_json::Value>,
     },
-    /// Messages response `diagnostics.cache_miss_reason`. Other wires omit it.
+    /// Messages response `diagnostics.cache_miss_reason`. A stream
+    /// `message_delta` with that object decodes as `Diagnostics`. Other
+    /// wires omit it.
     Diagnostics {
         cache_miss_reason: serde_json::Value,
     },
-    /// Messages response `container`. Other wires omit it.
+    /// Messages response `container`. A stream `message_delta` with that
+    /// object decodes as `Container`. Other wires omit it.
     Container {
         value: serde_json::Value,
     },
-    /// Messages response `context_management`. Other wires omit it.
+    /// Messages response `context_management`. A stream `message_delta`
+    /// with that object decodes as `ContextManagement`. Other wires omit it.
     ContextManagement {
         value: serde_json::Value,
     },
@@ -757,9 +761,10 @@ pub enum IrStreamEvent {
     Done,
     /// Gemini `thoughtSignature` on a later `functionCall` chunk.
     ///
-    /// `index` is the open call. A thought part with no `functionCall`
-    /// stays [`Self::ReasoningSignature`]. New variants stay at the end
-    /// so earlier discriminants do not change.
+    /// `index` is the open call. Encoding that event writes the index, and
+    /// decoding the frame returns the same index. A thought part with no
+    /// `functionCall` stays [`Self::ReasoningSignature`]. New variants stay
+    /// at the end so earlier discriminants do not change.
     ToolCallSignature {
         signature: String,
         index: u32,
@@ -767,7 +772,9 @@ pub enum IrStreamEvent {
     /// Gemini continuation of an open call. `name` is that call's function
     /// name, `id` is the provider call id, and `index` is the open slot.
     /// Recorded when the call opens. A later chunk copies them onto this
-    /// event. `ToolCallSignature` stays the signature string and the index.
+    /// event. Encoding `OpenToolCall` writes the id and does not write the
+    /// name, so the same decoder keeps the open call. `ToolCallSignature`
+    /// stays the signature string and the index.
     OpenToolCall {
         name: String,
         id: String,

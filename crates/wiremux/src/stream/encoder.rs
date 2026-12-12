@@ -880,6 +880,9 @@ impl StreamEncoder {
         );
         let ev = custom_tool_as_function(ev);
         if let IrStreamEvent::ServiceTier { ref tier } = ev {
+            if super::messages::usage_service_tier_to_messages(tier).is_none() {
+                return Err(super::stream_cannot_encode("messages", &ev));
+            }
             self.service_tier = Some(tier.clone());
         }
         if let IrStreamEvent::StopSequence { ref text } = ev {
@@ -2227,6 +2230,11 @@ impl StreamEncoder {
                 ));
             }
             IrStreamEvent::Logprobs { .. } => {}
+            IrStreamEvent::ServiceTier { ref tier }
+                if crate::map::converse_service_tier(tier).is_none() =>
+            {
+                return Err(super::stream_cannot_encode("converse", &ev));
+            }
             IrStreamEvent::Created { .. }
             | IrStreamEvent::ServiceTier { .. }
             | IrStreamEvent::Metadata { .. }
