@@ -895,9 +895,14 @@ fn gemini_part_events(
         // open call uses that call. A thoughtSignature on that part
         // stays on the open call. A chunk that still has a function
         // name starts a new call.
-        if let Some(index) = cursor.continuation_index(fc, &name)
+        if let Some(mut index) = cursor.continuation_index(fc, &name)
             && (visible || thought_signature.is_some())
         {
+            if gemini::gemini_real_call_id(fc).is_none()
+                && let Some(written) = gemini::written_part_index(part)?
+            {
+                index = written;
+            }
             let slot = usize::try_from(index).unwrap_or(0);
             let open_name = cursor.names.get(slot).cloned().unwrap_or_default();
             let open_id = cursor.ids.get(slot).cloned().unwrap_or_default();
@@ -2761,6 +2766,52 @@ base_url = "http://127.0.0.1"
                 .iter()
                 .any(|ev| matches!(ev, IrStreamEvent::ToolCallSignature { .. })),
             "{second:?}"
+        );
+    }
+
+    #[test]
+    fn encoded_tool_call_signature_keeps_its_index() {
+        let profile = gemini_profile();
+        let event = IrStreamEvent::ToolCallSignature {
+            signature: "sig".into(),
+            index: 1,
+        };
+        let raw = encode_stream_event(Wire::Gemini, &event).expect("encode");
+        let mut call_seq = 1usize;
+        let events =
+            decode_stream_events_seq(Wire::Gemini, &raw, &profile, &mut call_seq).expect("decode");
+        assert!(
+            events.iter().any(|decoded| matches!(
+                decoded,
+                IrStreamEvent::ToolCallSignature { signature, index: 1 }
+                    if signature == "sig"
+            )),
+            "{events:?}"
+        );
+        assert_eq!(call_seq, 1);
+
+        let with_id = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":""},"thoughtSignature":"sig"}]}}]}"#,
+        );
+        let err = decode_stream_events_seq(Wire::Gemini, &with_id, &profile, &mut call_seq)
+            .expect_err("empty name plus id");
+        assert!(err.to_string().contains("StreamDecoder"), "{err}");
+        assert_eq!(call_seq, 1);
+
+        let bare = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":""},"thoughtSignature":"sig-bare"}]}}]}"#,
+        );
+        let events =
+            decode_stream_events_seq(Wire::Gemini, &bare, &profile, &mut call_seq).expect("bare");
+        assert!(
+            events.iter().any(|decoded| matches!(
+                decoded,
+                IrStreamEvent::ToolCallSignature { signature, index: 0 }
+                    if signature == "sig-bare"
+            )),
+            "{events:?}"
         );
     }
 

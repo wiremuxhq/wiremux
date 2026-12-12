@@ -761,9 +761,10 @@ pub enum IrStreamEvent {
     Done,
     /// Gemini `thoughtSignature` on a later `functionCall` chunk.
     ///
-    /// `index` is the open call. A thought part with no `functionCall`
-    /// stays [`Self::ReasoningSignature`]. New variants stay at the end
-    /// so earlier discriminants do not change.
+    /// `index` is the open call. Encoding that event writes the index, and
+    /// decoding the frame returns the same index. A thought part with no
+    /// `functionCall` stays [`Self::ReasoningSignature`]. New variants stay
+    /// at the end so earlier discriminants do not change.
     ToolCallSignature {
         signature: String,
         index: u32,

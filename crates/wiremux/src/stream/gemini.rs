@@ -92,24 +92,22 @@ pub(super) fn decode(value: &Value) -> Result<Option<IrStreamEvent>, MapError> {
                     .map(str::to_string);
                 let visible = crate::completion::gemini_function_call_visible(fc);
                 // A later chunk repeats args with an empty name. Singular
-                // decode has no call sequence, so the index stays 0.
-                // `decode_stream_events` keeps the signature on that call.
-                // One event: arguments win when the chunk also has a signature.
+                // decode has no call sequence. A missing part index stays 0.
+                // A written part index is that slot. One event: arguments
+                // win when the chunk also has a signature.
                 if gemini_name_missing(&name)
                     && gemini_real_call_id(fc).is_none()
                     && (visible || thought_signature.is_some())
                 {
+                    let index = written_part_index(part)?.unwrap_or(0);
                     if let Some(args) = gemini_nonempty_args(fc) {
                         return Ok(Some(IrStreamEvent::ToolCallArgDelta {
                             delta: args.to_string(),
-                            index: 0,
+                            index,
                         }));
                     }
                     if let Some(signature) = thought_signature {
-                        return Ok(Some(IrStreamEvent::ToolCallSignature {
-                            signature,
-                            index: 0,
-                        }));
+                        return Ok(Some(IrStreamEvent::ToolCallSignature { signature, index }));
                     }
                 } else if visible {
                     return Ok(Some(IrStreamEvent::ToolCallStart {
@@ -270,6 +268,19 @@ pub(crate) fn gemini_call_id(fc: &Value, name: &str, seq: usize) -> Result<Strin
         Some(Value::String(id)) => Ok(id.clone()),
         _ => Ok(format!("{name}#{seq}")),
     }
+}
+
+/// Part-level continuation slot. Absent means the caller keeps `seq - 1`.
+/// A call id does not use this number.
+pub(super) fn written_part_index(part: &Value) -> Result<Option<u32>, MapError> {
+    if part.get("index").is_none() {
+        return Ok(None);
+    }
+    super::check_index(part, "index", super::MAX_TOOL_CALL_INDEX, "tool call")?;
+    Ok(part
+        .get("index")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok()))
 }
 
 pub(super) fn gemini_real_call_id(fc: &Value) -> Option<&str> {
@@ -449,11 +460,12 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::Moderation { .. } => {
             json!({ "candidates": [] })
         }
-        IrStreamEvent::ToolCallSignature { signature, .. } => json!({
+        IrStreamEvent::ToolCallSignature { signature, index } => json!({
             "candidates": [{
                 "content": {
                     "role": "model",
                     "parts": [{
+                        "index": index,
                         "functionCall": { "name": "" },
                         "thoughtSignature": signature
                     }]
