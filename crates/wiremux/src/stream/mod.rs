@@ -165,6 +165,13 @@ impl UpstreamFrames {
 /// argument text. A later chunk that is only
 /// `{"index":0,"function":{"arguments":"..."}}` stays
 /// [`IrStreamEvent::ToolCallArgDelta`].
+///
+/// An id-only Gemini `functionCall` with no args is
+/// [`IrStreamEvent::OpenToolCall`]. The same part with args is
+/// [`MapError::Invalid`] and names [`decode_stream_events`]. A Messages
+/// `message_delta` with both a `stop_reason` string and a non-empty
+/// `stop_sequence` is [`MapError::Invalid`] and names
+/// [`decode_stream_events`].
 pub fn decode_stream_event(
     wire: Wire,
     raw: &RawSse,
@@ -289,8 +296,11 @@ impl GeminiCallCursor {
 ///
 /// Chat Completions can put content, `finish_reason`, and `usage` on
 /// one chunk. A Messages `message_delta` can carry a stop reason and
-/// `usage`. Singular decode keeps one of those. Empty vec is a
-/// recognized no-op when the chunk has no `error`.
+/// `usage`. Singular decode keeps one of those. A `message_delta` with
+/// both a `stop_reason` string and a non-empty `stop_sequence` is
+/// [`MapError::Invalid`] from [`decode_stream_event`]. This function
+/// still returns both events. Empty vec is a recognized no-op when the
+/// chunk has no `error`.
 ///
 /// A Chat `error` on a chunk with no visible delta is
 /// [`MapError::Invalid`], not an empty vec. `id` and `created` do not
@@ -360,7 +370,7 @@ fn decode_with_gemini_cursor(
     profile: &ResolvedProfile,
     cursor: &mut GeminiCallCursor,
 ) -> Result<Vec<IrStreamEvent>, MapError> {
-    let first = decode_stream_event(wire, raw, profile);
+    let mut first = decode_stream_event(wire, raw, profile);
     if matches!(wire, Wire::ChatCompletions)
         && let Ok(value) = serde_json::from_str::<Value>(&raw.data)
     {
@@ -409,6 +419,32 @@ fn decode_with_gemini_cursor(
             return Ok(events);
         }
     }
+    if matches!(wire, Wire::Messages)
+        && let Err(MapError::Invalid(detail)) = &first
+        && detail == messages::MESSAGE_DELTA_BOTH_STOPS
+        && let Ok(value) = serde_json::from_str::<Value>(&raw.data)
+        && frame_event_name(wire, raw) == "message_delta"
+        && messages::message_delta_has_both_stop_fields(&value)
+        && let Some(reason) = messages::message_delta_stop_reason(&value)
+    {
+        first = Ok(Some(IrStreamEvent::FinishReason {
+            reason: messages::map_stop_reason(reason).to_string(),
+            vendor: None,
+        }));
+    }
+    // Fan-out runs even when singular decode found nothing. A response id
+    // with no candidate used to be dropped because Ok(None) returned first.
+    let singular_limit = matches!(
+        &first,
+        Err(MapError::Invalid(detail)) if detail.contains("decode_stream_events")
+    );
+    if matches!(wire, Wire::Gemini)
+        && (first.is_ok() || singular_limit)
+        && let Ok(value) = serde_json::from_str::<Value>(&raw.data)
+        && let Some(events) = fan_out_gemini_parts(&value, cursor)?
+    {
+        return Ok(events);
+    }
     let first = first?;
     if matches!(wire, Wire::Converse)
         && let Ok(value) = serde_json::from_str::<Value>(&raw.data)
@@ -417,14 +453,6 @@ fn decode_with_gemini_cursor(
         if events.len() >= 2 {
             return Ok(events);
         }
-    }
-    // Fan-out runs even when singular decode found nothing. A response id
-    // with no candidate used to be dropped because Ok(None) returned first.
-    if matches!(wire, Wire::Gemini)
-        && let Ok(value) = serde_json::from_str::<Value>(&raw.data)
-        && let Some(events) = fan_out_gemini_parts(&value, cursor)?
-    {
-        return Ok(events);
     }
     let Some(first) = first else {
         return Ok(Vec::new());
@@ -3398,11 +3426,123 @@ base_url = "http://127.0.0.1"
             Some("call-9"),
             "{body}"
         );
-        let frames = StreamEncoder::new(Wire::Gemini)
-            .push(event)
-            .expect("fresh encoder");
-        assert_eq!(frames.len(), 1, "{frames:?}");
-        assert_eq!(frames[0].data, encoded.data);
+        let mut enc = StreamEncoder::new(Wire::Gemini);
+        let frames = enc.push(event).expect("fresh encoder");
+        assert!(
+            frames.is_empty(),
+            "OpenToolCall is recorded, not emitted as a nameless part, got {frames:?}"
+        );
+        let done = enc.finish().expect("finish");
+        let call = done.iter().find_map(|frame| {
+            let value: Value = serde_json::from_str(&frame.data).ok()?;
+            value
+                .pointer("/candidates/0/content/parts/0/functionCall")
+                .cloned()
+        });
+        let call = call.expect("finish emits the open call");
+        assert_eq!(
+            call.get("name").and_then(Value::as_str),
+            Some("ping"),
+            "{call}"
+        );
+        assert_eq!(
+            call.get("id").and_then(Value::as_str),
+            Some("call-9"),
+            "{call}"
+        );
+        assert_eq!(call.get("args"), Some(&serde_json::json!({})), "{call}");
+    }
+
+    #[test]
+    fn singular_gemini_id_only_call_does_not_start_index_zero() {
+        let profile = gemini_profile();
+        let with_args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","args":{"a":1}}}]}}]}"#,
+        );
+        let err = decode_stream_event(Wire::Gemini, &with_args, &profile).expect_err("args");
+        assert!(err.to_string().contains("decode_stream_events"), "{err}");
+        let plural = decode_stream_events(Wire::Gemini, &with_args, &profile).expect("plural");
+        assert!(
+            plural.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::ToolCallArgDelta { delta, .. } if delta.contains("\"a\":1")
+            )) || plural.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::OpenToolCall { id, .. } if id == "call-9"
+            )),
+            "{plural:?}"
+        );
+
+        let bare = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9"}}]}}]}"#,
+        );
+        let one = decode_stream_event(Wire::Gemini, &bare, &profile).expect("bare");
+        assert!(
+            matches!(
+                one,
+                Some(IrStreamEvent::OpenToolCall {
+                    ref name,
+                    ref id,
+                    index: 0
+                }) if name.is_empty() && id == "call-9"
+            ),
+            "{one:?}"
+        );
+        assert!(
+            !matches!(one, Some(IrStreamEvent::ToolCallStart { .. })),
+            "{one:?}"
+        );
+        let plural_bare = decode_stream_events(Wire::Gemini, &bare, &profile).expect("plural bare");
+        assert!(
+            plural_bare.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::ToolCallStart { id, name, .. }
+                    if id == "call-9" && name.is_empty()
+            )),
+            "{plural_bare:?}"
+        );
+
+        let encoded = encode_stream_event(
+            Wire::Gemini,
+            &IrStreamEvent::OpenToolCall {
+                name: "ping".into(),
+                id: "call-9".into(),
+                index: 1,
+            },
+        )
+        .expect("encode");
+        let decoded =
+            decode_stream_event(Wire::Gemini, &encoded, &profile).expect("decode encoded");
+        assert!(
+            matches!(
+                decoded,
+                Some(IrStreamEvent::OpenToolCall {
+                    ref name,
+                    ref id,
+                    index: 0
+                }) if name.is_empty() && id == "call-9"
+            ),
+            "{decoded:?}"
+        );
+
+        let empty_args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","args":{}}}]}}]}"#,
+        );
+        let empty = decode_stream_event(Wire::Gemini, &empty_args, &profile).expect("empty args");
+        assert!(
+            matches!(
+                empty,
+                Some(IrStreamEvent::OpenToolCall {
+                    ref name,
+                    ref id,
+                    index: 0
+                }) if name.is_empty() && id == "call-9"
+            ),
+            "{empty:?}"
+        );
     }
 
     #[test]

@@ -2387,19 +2387,24 @@ impl StreamEncoder {
                 Ok(Vec::new())
             }
             IrStreamEvent::OpenToolCall { name, id, index } => {
-                if self.gemini_open_calls.contains_key(&index) {
+                if let Some(prev) = self.gemini_open_calls.get_mut(&index) {
+                    if prev.id.is_empty() && prev.name.is_empty() {
+                        prev.id = id;
+                        prev.name = name;
+                    }
                     return Ok(Vec::new());
                 }
-                let frame = self.attach_dest_model(encode_stream_event(
-                    self.wire,
-                    &IrStreamEvent::OpenToolCall { name, id, index },
-                )?);
-                if self.gemini_open_calls.is_empty() {
-                    Ok(vec![frame])
-                } else {
-                    self.gemini_deferred.push(frame);
-                    Ok(Vec::new())
-                }
+                self.gemini_open_calls.insert(
+                    index,
+                    GeminiHeldCall {
+                        id,
+                        name,
+                        args: String::new(),
+                        thought_signature: None,
+                        custom: false,
+                    },
+                );
+                Ok(Vec::new())
             }
             IrStreamEvent::CustomToolCallInputDelta { delta, index } => {
                 self.append_gemini_args(index, &delta, true);
@@ -2490,7 +2495,8 @@ impl StreamEncoder {
     }
 
     /// Argument bytes stay on `index`. Another open call does not receive
-    /// them. A later start at `index` fills an empty id and name.
+    /// them. A later start, or `OpenToolCall`, at `index` fills an empty
+    /// id and name.
     fn append_gemini_args(&mut self, index: u32, delta: &str, custom: bool) {
         if let Some(call) = self.gemini_open_calls.get_mut(&index) {
             call.args.push_str(delta);
@@ -4155,5 +4161,253 @@ mod tests {
         });
         assert_eq!(text_idx, Some(0), "text delta index, got {frames:?}");
         assert_eq!(tool_idx, Some(1), "tool start index, got {frames:?}");
+    }
+
+    fn function_call_parts(frames: &[RawSse]) -> Vec<Value> {
+        let mut calls = Vec::new();
+        for frame in frames {
+            let Ok(value) = serde_json::from_str::<Value>(&frame.data) else {
+                continue;
+            };
+            let Some(parts) = value
+                .pointer("/candidates/0/content/parts")
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for part in parts {
+                if let Some(call) = part.get("functionCall") {
+                    calls.push(call.clone());
+                }
+            }
+        }
+        calls
+    }
+
+    fn parts_with_function_calls(frames: &[RawSse]) -> Vec<Value> {
+        let mut found = Vec::new();
+        for frame in frames {
+            let Ok(value) = serde_json::from_str::<Value>(&frame.data) else {
+                continue;
+            };
+            let Some(parts) = value
+                .pointer("/candidates/0/content/parts")
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for part in parts {
+                if part.get("functionCall").is_some() {
+                    found.push(part.clone());
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn open_tool_call_then_args_stay_on_the_same_gemini_call() {
+        let mut enc = StreamEncoder::new(Wire::Gemini);
+        let opened = enc
+            .push(IrStreamEvent::OpenToolCall {
+                name: "ping".into(),
+                id: "call-9".into(),
+                index: 1,
+            })
+            .expect("open");
+        assert!(
+            opened.is_empty(),
+            "OpenToolCall is held until finish, got {opened:?}"
+        );
+        enc.push(IrStreamEvent::ToolCallArgDelta {
+            delta: "{\"a\":1}".into(),
+            index: 1,
+        })
+        .expect("args");
+        let frames = enc.finish().expect("finish");
+        let calls = function_call_parts(&frames);
+        assert_eq!(
+            calls.len(),
+            1,
+            "one functionCall from finish, got {frames:?}"
+        );
+        let call = &calls[0];
+        assert_eq!(
+            call.get("name").and_then(Value::as_str),
+            Some("ping"),
+            "{call}"
+        );
+        assert_eq!(
+            call.get("id").and_then(Value::as_str),
+            Some("call-9"),
+            "{call}"
+        );
+        assert_eq!(
+            call.pointer("/args/a").and_then(Value::as_i64),
+            Some(1),
+            "{call}"
+        );
+    }
+
+    #[test]
+    fn open_tool_call_fills_empty_held_gemini_id_and_name() {
+        let mut args_first = StreamEncoder::new(Wire::Gemini);
+        args_first
+            .push(IrStreamEvent::ToolCallArgDelta {
+                delta: "{\"a\":1}".into(),
+                index: 1,
+            })
+            .expect("args");
+        let opened = args_first
+            .push(IrStreamEvent::OpenToolCall {
+                name: "ping".into(),
+                id: "call-9".into(),
+                index: 1,
+            })
+            .expect("open");
+        assert!(opened.is_empty(), "{opened:?}");
+        let frames = args_first.finish().expect("finish args");
+        let calls = function_call_parts(&frames);
+        assert_eq!(calls.len(), 1, "{frames:?}");
+        assert_eq!(calls[0].get("name").and_then(Value::as_str), Some("ping"));
+        assert_eq!(calls[0].get("id").and_then(Value::as_str), Some("call-9"));
+        assert_eq!(calls[0].pointer("/args/a").and_then(Value::as_i64), Some(1));
+
+        let mut signed = StreamEncoder::new(Wire::Gemini);
+        signed
+            .push(IrStreamEvent::ToolCallSignature {
+                signature: "sig-1".into(),
+                index: 1,
+            })
+            .expect("signature");
+        assert!(
+            signed
+                .push(IrStreamEvent::OpenToolCall {
+                    name: "ping".into(),
+                    id: "call-9".into(),
+                    index: 1,
+                })
+                .expect("open")
+                .is_empty()
+        );
+        let frames = signed.finish().expect("finish signature");
+        let parts = parts_with_function_calls(&frames);
+        assert_eq!(parts.len(), 1, "{frames:?}");
+        assert_eq!(
+            parts[0].get("thoughtSignature").and_then(Value::as_str),
+            Some("sig-1"),
+            "{parts:?}"
+        );
+        let call = parts[0].get("functionCall").expect("call");
+        assert_eq!(call.get("name").and_then(Value::as_str), Some("ping"));
+        assert_eq!(call.get("id").and_then(Value::as_str), Some("call-9"));
+        assert_eq!(call.get("args"), Some(&json!({})));
+
+        let mut custom = StreamEncoder::new(Wire::Gemini);
+        custom
+            .push(IrStreamEvent::CustomToolCallInputDelta {
+                delta: "print(1)".into(),
+                index: 1,
+            })
+            .expect("custom");
+        assert!(
+            custom
+                .push(IrStreamEvent::OpenToolCall {
+                    name: "widget".into(),
+                    id: "call_c".into(),
+                    index: 1,
+                })
+                .expect("open")
+                .is_empty()
+        );
+        let frames = custom.finish().expect("finish custom");
+        let calls = function_call_parts(&frames);
+        assert_eq!(calls.len(), 1, "{frames:?}");
+        assert_eq!(calls[0].get("name").and_then(Value::as_str), Some("widget"));
+        assert_eq!(calls[0].get("id").and_then(Value::as_str), Some("call_c"));
+        assert_eq!(calls[0].get("args"), Some(&json!({ "raw": "print(1)" })));
+    }
+
+    #[test]
+    fn open_tool_call_does_not_replace_a_named_gemini_call() {
+        let mut named = StreamEncoder::new(Wire::Gemini);
+        assert!(
+            named
+                .push(IrStreamEvent::ToolCallStart {
+                    id: "call_read".into(),
+                    name: "read_file".into(),
+                    thought_signature: None,
+                    index: 0,
+                })
+                .expect("start")
+                .is_empty()
+        );
+        assert!(
+            named
+                .push(IrStreamEvent::OpenToolCall {
+                    name: "ping".into(),
+                    id: "call-9".into(),
+                    index: 0,
+                })
+                .expect("open")
+                .is_empty()
+        );
+        named
+            .push(IrStreamEvent::ToolCallArgDelta {
+                delta: "{\"a\":1}".into(),
+                index: 0,
+            })
+            .expect("args");
+        let frames = named.finish().expect("finish named");
+        let calls = function_call_parts(&frames);
+        assert_eq!(calls.len(), 1, "{frames:?}");
+        assert_eq!(
+            calls[0].get("name").and_then(Value::as_str),
+            Some("read_file")
+        );
+        assert_eq!(
+            calls[0].get("id").and_then(Value::as_str),
+            Some("call_read")
+        );
+        assert_eq!(calls[0].pointer("/args/a").and_then(Value::as_i64), Some(1));
+        let blob = frames
+            .iter()
+            .map(|frame| frame.data.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!blob.contains("ping"), "{blob}");
+        assert!(!blob.contains("call-9"), "{blob}");
+
+        let mut id_only = StreamEncoder::new(Wire::Gemini);
+        id_only
+            .push(IrStreamEvent::ToolCallStart {
+                id: "call_1".into(),
+                name: String::new(),
+                thought_signature: None,
+                index: 0,
+            })
+            .expect("start");
+        id_only
+            .push(IrStreamEvent::OpenToolCall {
+                name: "ping".into(),
+                id: "call-9".into(),
+                index: 0,
+            })
+            .expect("open");
+        id_only
+            .push(IrStreamEvent::ToolCallArgDelta {
+                delta: "{\"q\":1}".into(),
+                index: 0,
+            })
+            .expect("args");
+        let frames = id_only.finish().expect("finish id");
+        let blob = frames
+            .iter()
+            .map(|frame| frame.data.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!blob.contains("functionCall"), "{blob}");
+        assert!(!blob.contains("ping"), "{blob}");
+        assert!(!blob.contains("call-9"), "{blob}");
     }
 }
