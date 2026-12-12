@@ -1195,9 +1195,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::ToolCallSignature { .. }
         | IrStreamEvent::OpenToolCall { .. }
         | IrStreamEvent::WebSearchQueries { .. } => {
-            return Err(MapError::Invalid(format!(
-                "responses stream cannot encode {ev:?}"
-            )));
+            return Err(super::stream_cannot_encode("responses", ev));
         }
         IrStreamEvent::Protocol { .. } | IrStreamEvent::Unknown { .. } => {
             return Err(MapError::Invalid(

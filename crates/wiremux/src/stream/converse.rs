@@ -180,11 +180,10 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
         IrStreamEvent::Logprobs { .. }
         | IrStreamEvent::Created { .. }
         | IrStreamEvent::Metadata { .. }
-        | IrStreamEvent::Moderation { .. } => Err(MapError::Invalid(format!(
-            "converse stream cannot encode {ev:?}"
-        ))),
-        IrStreamEvent::SearchEntryPoint { .. } | IrStreamEvent::ToolCallSignature { .. } => {
-            Ok(json!({}))
+        | IrStreamEvent::Moderation { .. }
+        | IrStreamEvent::SearchEntryPoint { .. }
+        | IrStreamEvent::ToolCallSignature { .. } => {
+            Err(super::stream_cannot_encode("converse", ev))
         }
         IrStreamEvent::ServiceTier { tier } => {
             let mut metadata = serde_json::Map::new();
@@ -225,9 +224,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
             }
         })),
         IrStreamEvent::Done => Ok(json!({ "messageStop": { "stopReason": "end_turn" } })),
-        other => Err(MapError::Invalid(format!(
-            "converse stream cannot encode {other:?}"
-        ))),
+        other => Err(super::stream_cannot_encode("converse", other)),
     }?;
     if let Some(index) = encoded_block_index(ev) {
         super::encoder::attach_block_index(&mut value, index);

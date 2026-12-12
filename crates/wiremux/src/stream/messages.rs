@@ -372,9 +372,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::Created { .. }
         | IrStreamEvent::Metadata { .. }
         | IrStreamEvent::Moderation { .. } => {
-            return Err(MapError::Invalid(format!(
-                "messages stream cannot encode {ev:?}"
-            )));
+            return Err(super::stream_cannot_encode("messages", ev));
         }
         IrStreamEvent::ToolCallEnd => (
             "content_block_stop",
@@ -429,14 +427,11 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                 "delta": { "stop_sequence": text }
             }),
         ),
-        IrStreamEvent::SearchEntryPoint { .. } | IrStreamEvent::ToolCallSignature { .. } => (
-            "message_delta",
-            json!({ "type": "message_delta", "delta": {} }),
-        ),
-        IrStreamEvent::OpenToolCall { .. } | IrStreamEvent::WebSearchQueries { .. } => {
-            return Err(MapError::Invalid(format!(
-                "messages stream cannot encode {ev:?}"
-            )));
+        IrStreamEvent::SearchEntryPoint { .. }
+        | IrStreamEvent::ToolCallSignature { .. }
+        | IrStreamEvent::OpenToolCall { .. }
+        | IrStreamEvent::WebSearchQueries { .. } => {
+            return Err(super::stream_cannot_encode("messages", ev));
         }
         IrStreamEvent::ContextManagement { value } => (
             "message_delta",

@@ -880,13 +880,10 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::ContextManagement { .. }
         | IrStreamEvent::StopSequence { .. }
         | IrStreamEvent::SearchEntryPoint { .. }
-        | IrStreamEvent::ToolCallSignature { .. } => {
-            json!({ "choices": [] })
-        }
-        IrStreamEvent::OpenToolCall { .. } | IrStreamEvent::WebSearchQueries { .. } => {
-            return Err(MapError::Invalid(format!(
-                "chat-completions stream cannot encode {ev:?}"
-            )));
+        | IrStreamEvent::ToolCallSignature { .. }
+        | IrStreamEvent::OpenToolCall { .. }
+        | IrStreamEvent::WebSearchQueries { .. } => {
+            return Err(super::stream_cannot_encode("chat-completions", ev));
         }
         IrStreamEvent::Done => {
             return Ok(RawSse {

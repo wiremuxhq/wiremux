@@ -458,7 +458,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         IrStreamEvent::Created { .. }
         | IrStreamEvent::Metadata { .. }
         | IrStreamEvent::Moderation { .. } => {
-            json!({ "candidates": [] })
+            return Err(super::stream_cannot_encode("gemini", ev));
         }
         IrStreamEvent::ToolCallSignature { signature, index } => json!({
             "candidates": [{
@@ -520,7 +520,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         | IrStreamEvent::Container { .. }
         | IrStreamEvent::ContextManagement { .. }
         | IrStreamEvent::StopSequence { .. } => {
-            json!({ "candidates": [] })
+            return Err(super::stream_cannot_encode("gemini", ev));
         }
         IrStreamEvent::Done => {
             return Ok(RawSse {
