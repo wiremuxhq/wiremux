@@ -726,7 +726,7 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertNotIn("0.9.3", text)
         self.assertNotIn("CHOCOLATEY_API_KEY", text)
         self.assertIn(
-            "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c",
+            "step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab",
             text,
         )
 
@@ -749,7 +749,7 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn("gh release view --repo wiremuxhq/wiremux", text)
         self.assertNotIn("0.9.3", text)
         self.assertIn(
-            "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c",
+            "step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab",
             text,
         )
 
