@@ -771,7 +771,9 @@ pub enum IrStreamEvent {
     /// Gemini continuation of an open call. `name` is that call's function
     /// name, `id` is the provider call id, and `index` is the open slot.
     /// Recorded when the call opens. A later chunk copies them onto this
-    /// event. `ToolCallSignature` stays the signature string and the index.
+    /// event. Encoding `OpenToolCall` writes the id and does not write the
+    /// name, so the same decoder keeps the open call. `ToolCallSignature`
+    /// stays the signature string and the index.
     OpenToolCall {
         name: String,
         id: String,

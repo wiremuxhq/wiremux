@@ -398,11 +398,13 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                 }
             }]
         }),
-        IrStreamEvent::OpenToolCall { id, name, .. } => {
-            let mut function_call = json!({ "name": name });
-            if !id.is_empty() {
-                function_call["id"] = json!(id);
-            }
+        IrStreamEvent::OpenToolCall { id, .. } => {
+            // The name key stays absent. A present name starts another call.
+            let function_call = if id.is_empty() {
+                json!({})
+            } else {
+                json!({ "id": id })
+            };
             json!({
                 "candidates": [{
                     "content": {

@@ -2725,10 +2725,9 @@ base_url = "http://127.0.0.1"
             .expect("open call");
         let raw = encode_stream_event(Wire::Gemini, open).expect("encode open call");
         let body: Value = serde_json::from_str(&raw.data).expect("json");
-        assert_eq!(
+        assert!(
             body.pointer("/candidates/0/content/parts/0/functionCall/name")
-                .and_then(Value::as_str),
-            Some("ping"),
+                .is_none(),
             "{body}"
         );
         assert_eq!(
@@ -2763,6 +2762,70 @@ base_url = "http://127.0.0.1"
                 .any(|ev| matches!(ev, IrStreamEvent::ToolCallSignature { .. })),
             "{second:?}"
         );
+    }
+
+    #[test]
+    fn encoded_open_tool_call_stays_on_the_open_call() {
+        let profile = gemini_profile();
+        let start = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":"ping","args":{}}}]}}]}"#,
+        );
+        let args = frame(
+            None,
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call-9","name":""}}]}}]}"#,
+        );
+        let mut decoder = StreamDecoder::new();
+        decoder
+            .decode(Wire::Gemini, &start, &profile)
+            .expect("start");
+        let continued = decoder.decode(Wire::Gemini, &args, &profile).expect("args");
+        let open = continued
+            .iter()
+            .find(|event| matches!(event, IrStreamEvent::OpenToolCall { .. }))
+            .expect("open call");
+        let raw = encode_stream_event(Wire::Gemini, open).expect("encode open call");
+        let again = decoder
+            .decode(Wire::Gemini, &raw, &profile)
+            .expect("encoded continuation");
+        assert!(
+            !again
+                .iter()
+                .any(|event| matches!(event, IrStreamEvent::ToolCallStart { .. })),
+            "{again:?}"
+        );
+        assert!(
+            again.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::OpenToolCall { name, id, index: 0 }
+                    if name == "ping" && id == "call-9"
+            )),
+            "{again:?}"
+        );
+
+        let event = IrStreamEvent::OpenToolCall {
+            name: "ping".into(),
+            id: "call-9".into(),
+            index: 0,
+        };
+        let encoded = encode_stream_event(Wire::Gemini, &event).expect("one-shot");
+        let body: Value = serde_json::from_str(&encoded.data).expect("json");
+        assert!(
+            body.pointer("/candidates/0/content/parts/0/functionCall/name")
+                .is_none(),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/candidates/0/content/parts/0/functionCall/id")
+                .and_then(Value::as_str),
+            Some("call-9"),
+            "{body}"
+        );
+        let frames = StreamEncoder::new(Wire::Gemini)
+            .push(event)
+            .expect("fresh encoder");
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0].data, encoded.data);
     }
 
     #[test]
