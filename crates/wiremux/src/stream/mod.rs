@@ -1443,9 +1443,9 @@ fn messages_protocol_reemits(item_type: &str) -> bool {
 ///
 /// An event the destination wire cannot represent returns
 /// [`MapError::Invalid`]. Chat `StopSequence`, Messages `SearchEntryPoint`,
-/// Converse `SearchEntryPoint`, and Gemini `Created` are that error. An
-/// empty `choices` list, an empty `message_delta`, `{}`, and an empty
-/// `candidates` list are not that error.
+/// Converse `SearchEntryPoint`, and Gemini `Created` are that error.
+/// The function does not report it by encoding an empty `choices` list,
+/// an empty `message_delta`, `{}`, or an empty `candidates` list.
 pub fn encode_stream_event(wire: Wire, ev: &IrStreamEvent) -> Result<RawSse, MapError> {
     match ev {
         IrStreamEvent::Unknown { event, raw } => Ok(encode_named(event, raw)),
