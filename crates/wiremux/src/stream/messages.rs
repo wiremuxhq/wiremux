@@ -88,19 +88,17 @@ pub(super) fn decode(name: &str, value: &Value) -> Result<Option<IrStreamEvent>,
             Ok(Some(protocol(name, value)))
         }
         "message_delta" => {
-            // stop_reason first-wins; decode_stream_events also lifts delta.stop_details.
-            if let Some(reason) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
+            if message_delta_has_both_stop_fields(value) {
+                return Err(MapError::Invalid(MESSAGE_DELTA_BOTH_STOPS.into()));
+            }
+            if let Some(reason) = message_delta_stop_reason(value) {
                 Ok(Some(IrStreamEvent::FinishReason {
                     reason: map_stop_reason(reason).to_string(),
                     vendor: None,
                 }))
             } else if let Some(text) = stop_details_explanation(value) {
                 Ok(Some(IrStreamEvent::RefusalDelta { text }))
-            } else if let Some(text) = value
-                .pointer("/delta/stop_sequence")
-                .and_then(Value::as_str)
-                .filter(|text| !text.trim().is_empty())
-            {
+            } else if let Some(text) = message_delta_stop_sequence(value) {
                 Ok(Some(IrStreamEvent::StopSequence {
                     text: text.to_string(),
                 }))
@@ -447,6 +445,23 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
     })
 }
 
+pub(super) const MESSAGE_DELTA_BOTH_STOPS: &str = "decode_stream_event cannot represent a Messages message_delta that has both stop_reason and stop_sequence; use decode_stream_events";
+
+pub(super) fn message_delta_stop_reason(value: &Value) -> Option<&str> {
+    value.pointer("/delta/stop_reason").and_then(Value::as_str)
+}
+
+pub(super) fn message_delta_stop_sequence(value: &Value) -> Option<&str> {
+    value
+        .pointer("/delta/stop_sequence")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+}
+
+pub(super) fn message_delta_has_both_stop_fields(value: &Value) -> bool {
+    message_delta_stop_reason(value).is_some() && message_delta_stop_sequence(value).is_some()
+}
+
 pub(super) fn map_stop_reason(reason: &str) -> &str {
     match reason {
         "refusal" => "content_filter",
@@ -626,5 +641,147 @@ base_url = "http://127.0.0.1"
         assert_eq!(encode_stop_reason("stop"), "end_turn");
         assert_eq!(encode_stop_reason("tool_calls"), "tool_use");
         assert_eq!(encode_stop_reason("max_tokens"), "max_tokens");
+    }
+
+    fn message_delta(data: &str) -> super::super::RawSse {
+        super::super::RawSse {
+            event: Some("message_delta".into()),
+            data: data.into(),
+        }
+    }
+
+    #[test]
+    fn singular_message_delta_with_stop_reason_and_sequence_names_decode_stream_events() {
+        let profile = messages_profile();
+        let both = message_delta(
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":"ENDSTOP"}}"#,
+        );
+        let err = super::super::decode_stream_event(wiremux_auth::Wire::Messages, &both, &profile)
+            .expect_err("both");
+        let text = err.to_string();
+        assert_eq!(text, super::MESSAGE_DELTA_BOTH_STOPS);
+        assert!(!text.contains("ENDSTOP"), "{text}");
+        let events =
+            super::super::decode_stream_events(wiremux_auth::Wire::Messages, &both, &profile)
+                .expect("plural both");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::StopSequence { text } if text == "ENDSTOP"
+            )),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::FinishReason { reason, vendor: None } if reason == "stop"
+            )),
+            "{events:?}"
+        );
+
+        let sequence =
+            message_delta(r#"{"type":"message_delta","delta":{"stop_sequence":"ENDSTOP"}}"#);
+        let one =
+            super::super::decode_stream_event(wiremux_auth::Wire::Messages, &sequence, &profile)
+                .expect("sequence");
+        assert!(
+            matches!(one, Some(IrStreamEvent::StopSequence { ref text }) if text == "ENDSTOP"),
+            "{one:?}"
+        );
+
+        let spaces = message_delta(
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":"   "}}"#,
+        );
+        let reason =
+            super::super::decode_stream_event(wiremux_auth::Wire::Messages, &spaces, &profile)
+                .expect("spaces");
+        assert!(
+            matches!(reason, Some(IrStreamEvent::FinishReason { .. })),
+            "{reason:?}"
+        );
+        let spaced =
+            super::super::decode_stream_events(wiremux_auth::Wire::Messages, &spaces, &profile)
+                .expect("plural spaces");
+        assert!(
+            !spaced
+                .iter()
+                .any(|event| matches!(event, IrStreamEvent::StopSequence { .. })),
+            "{spaced:?}"
+        );
+
+        let empty_reason = message_delta(
+            r#"{"type":"message_delta","delta":{"stop_reason":"","stop_sequence":"ENDSTOP"}}"#,
+        );
+        let empty_err = super::super::decode_stream_event(
+            wiremux_auth::Wire::Messages,
+            &empty_reason,
+            &profile,
+        )
+        .expect_err("empty reason");
+        let empty_text = empty_err.to_string();
+        assert_eq!(empty_text, super::MESSAGE_DELTA_BOTH_STOPS);
+        assert!(!empty_text.contains("ENDSTOP"), "{empty_text}");
+        let empty_events = super::super::decode_stream_events(
+            wiremux_auth::Wire::Messages,
+            &empty_reason,
+            &profile,
+        )
+        .expect("plural empty reason");
+        assert!(
+            empty_events.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::StopSequence { text } if text == "ENDSTOP"
+            )),
+            "{empty_events:?}"
+        );
+        assert!(
+            empty_events.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::FinishReason { reason, vendor: None } if reason.is_empty()
+            )),
+            "{empty_events:?}"
+        );
+
+        let rich = message_delta(
+            r#"{"type":"message_delta","delta":{"stop_reason":"stop_sequence","stop_sequence":"END"},"usage":{"output_tokens":4},"container":{"id":"box"}}"#,
+        );
+        let rich_err =
+            super::super::decode_stream_event(wiremux_auth::Wire::Messages, &rich, &profile)
+                .expect_err("rich");
+        assert_eq!(rich_err.to_string(), super::MESSAGE_DELTA_BOTH_STOPS);
+        let rich_events =
+            super::super::decode_stream_events(wiremux_auth::Wire::Messages, &rich, &profile)
+                .expect("plural rich");
+        assert!(
+            rich_events.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::Container { value } if value["id"] == "box"
+            )),
+            "{rich_events:?}"
+        );
+        assert!(
+            rich_events.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::StopSequence { text } if text == "END"
+            )),
+            "{rich_events:?}"
+        );
+        assert!(
+            rich_events.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::FinishReason { reason, vendor: None } if reason == "stop_sequence"
+            )),
+            "{rich_events:?}"
+        );
+        assert!(
+            rich_events.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::Usage {
+                    completion_tokens: 4,
+                    ..
+                }
+            )),
+            "{rich_events:?}"
+        );
     }
 }

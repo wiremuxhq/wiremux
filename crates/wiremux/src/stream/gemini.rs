@@ -91,10 +91,11 @@ pub(super) fn decode(value: &Value) -> Result<Option<IrStreamEvent>, MapError> {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
                 let visible = crate::completion::gemini_function_call_visible(fc);
-                // A later chunk repeats args with an empty name. Singular
-                // decode has no call sequence. A missing part index stays 0.
-                // A written part index is that slot. One event: arguments
-                // win when the chunk also has a signature.
+                // Singular decode has no call sequence. An id with no args
+                // is OpenToolCall. An id with args is Invalid and names
+                // decode_stream_events, not ToolCallStart. A missing part
+                // index stays 0. A written part index is that slot.
+                // Arguments win when the chunk also has a signature.
                 if gemini_name_missing(&name)
                     && gemini_real_call_id(fc).is_none()
                     && (visible || thought_signature.is_some())
@@ -109,6 +110,19 @@ pub(super) fn decode(value: &Value) -> Result<Option<IrStreamEvent>, MapError> {
                     if let Some(signature) = thought_signature {
                         return Ok(Some(IrStreamEvent::ToolCallSignature { signature, index }));
                     }
+                } else if gemini_name_missing(&name)
+                    && let Some(id) = gemini_real_call_id(fc)
+                {
+                    if gemini_nonempty_args(fc).is_some() {
+                        return Err(MapError::Invalid(
+                            "decode_stream_event cannot represent an id-only Gemini functionCall that includes arguments; use decode_stream_events".into(),
+                        ));
+                    }
+                    return Ok(Some(IrStreamEvent::OpenToolCall {
+                        name: String::new(),
+                        id: id.to_string(),
+                        index: 0,
+                    }));
                 } else if visible {
                     return Ok(Some(IrStreamEvent::ToolCallStart {
                         id: gemini_call_id(fc, &name, 0)?,

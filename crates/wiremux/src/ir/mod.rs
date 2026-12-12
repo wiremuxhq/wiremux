@@ -714,8 +714,11 @@ pub enum IrStreamEvent {
         value: serde_json::Value,
     },
     /// Messages response `stop_sequence`. Encoding this event writes that
-    /// string on `message_delta.delta.stop_sequence`, and decoding that
-    /// frame returns this event. Other wires omit it.
+    /// string on `message_delta.delta.stop_sequence`. A delta that is only
+    /// `stop_sequence` decodes as this event. A delta that also has
+    /// `stop_reason` is `MapError::Invalid` on `decode_stream_event` and
+    /// names `decode_stream_events`, which returns both events. Other
+    /// wires omit it.
     StopSequence {
         text: String,
     },
@@ -773,8 +776,13 @@ pub enum IrStreamEvent {
     /// name, `id` is the provider call id, and `index` is the open slot.
     /// Recorded when the call opens. A later chunk copies them onto this
     /// event. Encoding `OpenToolCall` writes the id and does not write the
-    /// name, so the same decoder keeps the open call. `ToolCallSignature`
-    /// stays the signature string and the index.
+    /// name, so the same decoder keeps the open call. `StreamEncoder`
+    /// records that id and name on the open index, so a later argument
+    /// delta stays on that call and `finish()` emits them together.
+    /// Singular `decode_stream_event` returns `OpenToolCall` for an id-only
+    /// `functionCall` with no args, and returns `MapError::Invalid` naming
+    /// `decode_stream_events` when that part also has args.
+    /// `ToolCallSignature` stays the signature string and the index.
     OpenToolCall {
         name: String,
         id: String,
