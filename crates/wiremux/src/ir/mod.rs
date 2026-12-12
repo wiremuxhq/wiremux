@@ -697,15 +697,19 @@ pub enum IrStreamEvent {
         input: Option<serde_json::Value>,
         output: Option<serde_json::Value>,
     },
-    /// Messages response `diagnostics.cache_miss_reason`. Other wires omit it.
+    /// Messages response `diagnostics.cache_miss_reason`. A stream
+    /// `message_delta` with that object decodes as `Diagnostics`. Other
+    /// wires omit it.
     Diagnostics {
         cache_miss_reason: serde_json::Value,
     },
-    /// Messages response `container`. Other wires omit it.
+    /// Messages response `container`. A stream `message_delta` with that
+    /// object decodes as `Container`. Other wires omit it.
     Container {
         value: serde_json::Value,
     },
-    /// Messages response `context_management`. Other wires omit it.
+    /// Messages response `context_management`. A stream `message_delta`
+    /// with that object decodes as `ContextManagement`. Other wires omit it.
     ContextManagement {
         value: serde_json::Value,
     },

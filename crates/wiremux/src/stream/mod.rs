@@ -476,17 +476,20 @@ fn decode_with_gemini_cursor(
             IrStreamEvent::Usage { .. } | IrStreamEvent::FinishReason { .. }
         );
         if keep_container {
-            let container = if name == "message_start" {
-                value.pointer("/message/container")
+            let event = if name == "message_start" {
+                value
+                    .pointer("/message/container")
+                    .filter(|container| container.is_object())
+                    .map(|container| IrStreamEvent::Container {
+                        value: container.clone(),
+                    })
             } else if name == "message_delta" {
-                value.get("container")
+                messages::message_delta_container(&value)
             } else {
                 None
             };
-            if let Some(container) = container.filter(|container| container.is_object()) {
-                out.push(IrStreamEvent::Container {
-                    value: container.clone(),
-                });
+            if let Some(event) = event {
+                out.push(event);
             }
         }
         if finish_delta
@@ -504,24 +507,18 @@ fn decode_with_gemini_cursor(
                 first,
                 IrStreamEvent::FinishReason { .. } | IrStreamEvent::Usage { .. }
             )
-            && let Some(managed) = value.get("context_management").filter(|v| v.is_object())
+            && let Some(managed) = messages::message_delta_context(&value)
         {
-            out.push(IrStreamEvent::ContextManagement {
-                value: managed.clone(),
-            });
+            out.push(managed);
         }
         if name == "message_delta"
             && matches!(
                 first,
                 IrStreamEvent::FinishReason { .. } | IrStreamEvent::Usage { .. }
             )
-            && let Some(reason) = value
-                .pointer("/diagnostics/cache_miss_reason")
-                .filter(|reason| reason.is_object())
+            && let Some(diagnostics) = messages::message_delta_diagnostics(&value)
         {
-            out.push(IrStreamEvent::Diagnostics {
-                cache_miss_reason: reason.clone(),
-            });
+            out.push(diagnostics);
         }
         out.push(first);
         if let Some(usage) = usage {
