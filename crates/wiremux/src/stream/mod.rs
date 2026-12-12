@@ -3114,7 +3114,10 @@ base_url = "http://127.0.0.1"
                 let encoded = encode_stream_event(wire, sample);
                 match contract {
                     EventContract::Invalid => {
-                        let err = encoded.expect_err(&format!("{name} {sample:?}"));
+                        let err = match encoded {
+                            Err(err) => err,
+                            Ok(raw) => panic!("{name} {sample:?} encoded {raw:?}"),
+                        };
                         let text = err.to_string();
                         assert!(
                             matches!(err, MapError::Invalid(_)) && text.contains(wire.as_str()),
@@ -3122,7 +3125,7 @@ base_url = "http://127.0.0.1"
                         );
                     }
                     EventContract::RoundTrip => {
-                        let raw = encoded.expect(&format!("{name} {sample:?}"));
+                        let raw = encoded.unwrap_or_else(|_| panic!("{name} {sample:?}"));
                         assert!(!empty_shell(wire, &raw.data), "{name} {sample:?} {raw:?}");
                         let events = if matches!(
                             (wire, sample),
@@ -3154,11 +3157,11 @@ base_url = "http://127.0.0.1"
                         );
                     }
                     EventContract::Keep => {
-                        let raw = encoded.expect(&format!("{name} {sample:?}"));
+                        let raw = encoded.unwrap_or_else(|_| panic!("{name} {sample:?}"));
                         assert!(!empty_shell(wire, &raw.data), "{name} {sample:?} {raw:?}");
                     }
                     EventContract::Continuation => {
-                        let raw = encoded.expect(&format!("{name} {sample:?}"));
+                        let raw = encoded.unwrap_or_else(|_| panic!("{name} {sample:?}"));
                         assert!(!empty_shell(wire, &raw.data), "{name} {sample:?} {raw:?}");
                         let body: Value = serde_json::from_str(&raw.data).expect("json");
                         assert!(
