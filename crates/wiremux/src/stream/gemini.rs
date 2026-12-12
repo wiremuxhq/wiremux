@@ -453,7 +453,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
         }
         IrStreamEvent::ServiceTier { tier } => match crate::map::gemini_service_tier(tier) {
             Some((mapped, _)) => json!({ "usageMetadata": { "serviceTier": mapped } }),
-            None => json!({ "candidates": [] }),
+            None => return Err(super::stream_cannot_encode("gemini", ev)),
         },
         IrStreamEvent::Created { .. }
         | IrStreamEvent::Metadata { .. }

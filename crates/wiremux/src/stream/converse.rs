@@ -186,11 +186,12 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
             Err(super::stream_cannot_encode("converse", ev))
         }
         IrStreamEvent::ServiceTier { tier } => {
-            let mut metadata = serde_json::Map::new();
-            if let Some((mapped, _)) = crate::map::converse_service_tier(tier) {
-                metadata.insert("serviceTier".into(), json!({ "type": mapped }));
-            }
-            Ok(json!({ "metadata": metadata }))
+            let Some((mapped, _)) = crate::map::converse_service_tier(tier) else {
+                return Err(super::stream_cannot_encode("converse", ev));
+            };
+            Ok(json!({
+                "metadata": { "serviceTier": { "type": mapped } }
+            }))
         }
         IrStreamEvent::ToolCallArgDelta { delta, .. } => Ok(json!({
             "contentBlockDelta": { "delta": { "toolUse": { "input": delta } } }

@@ -3178,6 +3178,120 @@ base_url = "http://127.0.0.1"
         }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum TierPolicy {
+        Passthrough,
+        Closed,
+        Unset,
+    }
+
+    fn service_tier_policy(wire: Wire) -> TierPolicy {
+        match wire {
+            Wire::ChatCompletions | Wire::Responses => TierPolicy::Passthrough,
+            Wire::Messages | Wire::Gemini | Wire::Converse => TierPolicy::Closed,
+            _ => TierPolicy::Unset,
+        }
+    }
+
+    fn assert_tier_error(wire: Wire, tier: &str) {
+        let event = IrStreamEvent::ServiceTier { tier: tier.into() };
+        let err = encode_stream_event(wire, &event).expect_err(tier);
+        assert!(
+            matches!(err, MapError::Invalid(_)) && err.to_string().contains(wire.as_str()),
+            "{wire:?} {tier} {err}"
+        );
+        let err = StreamEncoder::new(wire).push(event).expect_err("encoder");
+        assert!(
+            err.to_string().contains(wire.as_str()),
+            "{wire:?} {tier} {err}"
+        );
+    }
+
+    #[test]
+    fn unrecognized_service_tier_is_an_error() {
+        for wire in [Wire::Messages, Wire::Gemini, Wire::Converse] {
+            assert_tier_error(wire, "scale");
+        }
+        let raw = encode_stream_event(
+            Wire::Messages,
+            &IrStreamEvent::ServiceTier {
+                tier: "default".into(),
+            },
+        )
+        .expect("messages default");
+        assert!(
+            raw.data.contains("\"service_tier\":\"standard\""),
+            "{raw:?}"
+        );
+    }
+
+    #[test]
+    fn service_tier_policy_covers_every_wire() {
+        for name in Wire::NAMES {
+            let wire = catalog_wire(name).unwrap_or_else(|| panic!("{name}"));
+            assert_ne!(service_tier_policy(wire), TierPolicy::Unset, "{name}");
+            let profile = contract_profile(name);
+            match service_tier_policy(wire) {
+                TierPolicy::Closed => {
+                    for tier in ["scale", "not-a-tier", ""] {
+                        assert_tier_error(wire, tier);
+                    }
+                }
+                TierPolicy::Passthrough => {
+                    let event = IrStreamEvent::ServiceTier {
+                        tier: "scale".into(),
+                    };
+                    let raw = encode_stream_event(wire, &event).expect(name);
+                    assert!(raw.data.contains("scale"), "{name} {raw:?}");
+                    assert!(!empty_shell(wire, &raw.data), "{name} {raw:?}");
+                    let events = decode_stream_events(wire, &raw, &profile).expect(name);
+                    assert!(
+                        events.iter().any(|event| matches!(
+                            event,
+                            IrStreamEvent::ServiceTier { tier } if tier == "scale"
+                        )),
+                        "{name} {events:?}"
+                    );
+                }
+                TierPolicy::Unset => panic!("{name}"),
+            }
+        }
+        for (tier, needle) in [
+            ("default", "standard"),
+            ("standard", "standard"),
+            ("priority", "priority"),
+        ] {
+            let raw = encode_stream_event(
+                Wire::Messages,
+                &IrStreamEvent::ServiceTier { tier: tier.into() },
+            )
+            .expect(tier);
+            assert!(
+                raw.data.contains(&format!("\"service_tier\":\"{needle}\"")),
+                "{tier} {raw:?}"
+            );
+        }
+        let raw = encode_stream_event(
+            Wire::Gemini,
+            &IrStreamEvent::ServiceTier {
+                tier: "default".into(),
+            },
+        )
+        .expect("gemini default");
+        assert!(raw.data.contains("\"serviceTier\":\"standard\""), "{raw:?}");
+        let raw = encode_stream_event(
+            Wire::Converse,
+            &IrStreamEvent::ServiceTier {
+                tier: "auto".into(),
+            },
+        )
+        .expect("converse auto");
+        assert!(raw.data.contains("\"type\":\"default\""), "{raw:?}");
+        assert_tier_error(Wire::Messages, "batch");
+        assert_tier_error(Wire::Gemini, "batch");
+        assert_tier_error(Wire::Converse, "standard");
+    }
+
     #[test]
     fn encoded_tool_call_signature_keeps_its_index() {
         let profile = gemini_profile();

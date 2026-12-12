@@ -343,14 +343,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                     }
                 }),
             ),
-            None => (
-                "content_block_delta",
-                json!({
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": { "type": "text_delta", "text": "" }
-                }),
-            ),
+            None => return Err(super::stream_cannot_encode("messages", ev)),
         },
         IrStreamEvent::ImageDelta { media_type, data } => (
             "content_block_start",
@@ -476,7 +469,10 @@ pub(super) fn service_tier_from_usage(usage: &Value) -> Option<String> {
 }
 
 /// Dest Messages Usage `service_tier` is `standard` | `priority` | `batch`.
+/// That list is destination spellings, not the inputs of this function.
 /// Dest Chat `priority` is 1:1; dest Chat `default` maps to `standard`.
+/// A tier outside the wire's set is `MapError::Invalid`, not an empty
+/// text delta or an empty metadata object.
 pub(super) fn usage_service_tier_to_messages(tier: &str) -> Option<String> {
     match tier.trim().to_ascii_lowercase().as_str() {
         "priority" => Some("priority".into()),
