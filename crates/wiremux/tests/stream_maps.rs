@@ -4503,7 +4503,22 @@ fn dest_chat_stream_service_tier_remaps_dest_gemini_usage_service_tier() {
     };
     let events = decode_stream_events(Wire::ChatCompletions, &raw, &chat_profile())
         .expect("decode dest Chat STREAM service_tier");
-    let frames = encode_all(Wire::Gemini, &events);
+    let created = events
+        .iter()
+        .find(|event| matches!(event, IrStreamEvent::Created { .. }))
+        .expect("chat chunk carries created");
+    let err = StreamEncoder::new(Wire::Gemini)
+        .push(created.clone())
+        .expect_err("gemini has no created slot");
+    assert!(
+        err.to_string().contains("Created"),
+        "created must not become an empty candidate list, got {err}"
+    );
+    let without_created: Vec<_> = events
+        .into_iter()
+        .filter(|event| !matches!(event, IrStreamEvent::Created { .. }))
+        .collect();
+    let frames = encode_all(Wire::Gemini, &without_created);
     let bodies = sse_json_frames(&frames);
     assert_eq!(
         bodies.iter().find_map(|body| {
