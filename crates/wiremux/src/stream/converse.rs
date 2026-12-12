@@ -122,8 +122,8 @@ pub(super) fn decode(value: &Value) -> Result<Option<IrStreamEvent>, MapError> {
     }))
 }
 
-/// A tool start, a tool argument delta, and a content block stop write
-/// `contentBlockIndex` from the event index.
+/// A tool start and a tool argument delta write `contentBlockIndex`
+/// from that event's index.
 pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
     let mut value = match ev {
         IrStreamEvent::TextDelta { text }
@@ -239,7 +239,8 @@ fn encoded_block_index(ev: &IrStreamEvent) -> Option<u32> {
         | IrStreamEvent::CustomToolCallStart { index, .. }
         | IrStreamEvent::ToolCallArgDelta { index, .. }
         | IrStreamEvent::CustomToolCallInputDelta { index, .. } => Some(*index),
-        IrStreamEvent::ToolCallEnd => Some(0),
+        // This event has no index, so the stop object is not stamped.
+        IrStreamEvent::ToolCallEnd => None,
         _ => None,
     }
 }
@@ -1359,15 +1360,23 @@ base_url = "http://127.0.0.1"
             )),
             "{events:?}"
         );
+    }
 
+    #[test]
+    fn converse_tool_call_end_does_not_stamp_index_zero() {
         let stop = super::super::encode_stream_event(
             wiremux_auth::Wire::Converse,
             &IrStreamEvent::ToolCallEnd,
         )
         .expect("encode stop");
-        assert!(
-            stop.data.contains("contentBlockStop") && stop.data.contains("\"contentBlockIndex\":0"),
-            "{stop:?}"
-        );
+        assert!(stop.data.contains("contentBlockStop"), "{stop:?}");
+        assert!(!stop.data.contains("contentBlockIndex"), "{stop:?}");
+        let value: Value = serde_json::from_str(&stop.data).expect("json");
+        let block = value
+            .get("contentBlockStop")
+            .and_then(Value::as_object)
+            .expect("contentBlockStop object");
+        assert!(value.get("contentBlockIndex").is_none(), "{value}");
+        assert!(block.get("contentBlockIndex").is_none(), "{value}");
     }
 }
