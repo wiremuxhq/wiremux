@@ -6894,6 +6894,63 @@ fn chat_standalone_function_calls_encode_one_tool_calls_message() {
 }
 
 #[test]
+fn chat_function_call_then_assistant_text_is_one_message() {
+    let ir = IrRequest::new(
+        "gpt-4",
+        vec![
+            IrItem::FunctionCall {
+                call_id: "c1".into(),
+                name: "ping".into(),
+                arguments: r#"{"a":1}"#.into(),
+                thought_signature: None,
+            },
+            IrItem::Assistant {
+                phase: None,
+                parts: vec![IrPart::Text("ok".into())],
+            },
+            IrItem::FunctionOutput {
+                call_id: "c1".into(),
+                output: "pong".into(),
+                parts: vec![],
+                is_error: false,
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let messages = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .expect("messages");
+    assert_eq!(messages.len(), 2, "text stays on the tool call, got {body}");
+    assert_eq!(
+        messages[0].get("role").and_then(Value::as_str),
+        Some("assistant")
+    );
+    assert_eq!(
+        messages[0].get("content").and_then(Value::as_str),
+        Some("ok"),
+        "{body}"
+    );
+    assert_eq!(
+        messages[0]
+            .pointer("/tool_calls/0/id")
+            .and_then(Value::as_str),
+        Some("c1"),
+        "{body}"
+    );
+    assert_eq!(
+        messages[1].get("role").and_then(Value::as_str),
+        Some("tool")
+    );
+    assert_eq!(
+        messages[1].get("tool_call_id").and_then(Value::as_str),
+        Some("c1"),
+        "{body}"
+    );
+}
+
+#[test]
 fn messages_parallel_function_calls_are_one_assistant_message() {
     let ir = IrRequest::new(
         "claude-haiku-4-5",
@@ -14055,6 +14112,86 @@ fn openai_object_tool_schema_without_properties_is_filled() {
         resp.pointer("/tools/0/parameters/properties"),
         Some(&serde_json::json!({})),
         "Responses 400s on an object schema with no properties, got {resp}"
+    );
+}
+
+#[test]
+fn chat_object_schema_without_required_records_loss() {
+    let tool = IrTool::Function {
+        name: "ping".into(),
+        description: "ping".into(),
+        parameters: serde_json::json!({
+            "type": "object",
+            "properties": {"a": {"type": "integer"}}
+        }),
+        strict: None,
+    };
+    let ir = IrRequest::new(
+        "gpt-4",
+        vec![IrItem::User {
+            parts: vec![IrPart::Text("hi".into())],
+        }],
+    )
+    .with_tools(vec![tool]);
+    let cases = [
+        (
+            Wire::ChatCompletions,
+            chat_profile(),
+            "/tools/0/function/parameters/required",
+            "tools[0].function.parameters",
+        ),
+        (
+            Wire::Messages,
+            messages_profile(),
+            "/tools/0/input_schema/required",
+            "tools[0].input_schema",
+        ),
+        (
+            Wire::Responses,
+            hard_error_profile(),
+            "/tools/0/parameters/required",
+            "tools[0].parameters",
+        ),
+        (
+            Wire::Converse,
+            converse_profile(),
+            "/toolConfig/tools/0/toolSpec/inputSchema/json/required",
+            "toolConfig.tools[0].toolSpec.inputSchema.json",
+        ),
+    ];
+    for (wire, profile, pointer, path) in cases {
+        let (bytes, report) = encode(wire, &ir, &profile).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(
+            body.pointer(pointer),
+            Some(&serde_json::json!([])),
+            "{wire:?} must insert required, got {body}"
+        );
+        assert!(
+            report.lossy().iter().any(|event| {
+                event.action == LossAction::Degrade
+                    && event.path == path
+                    && event.detail == "required was inserted"
+            }),
+            "{wire:?} loss must name the inserted required array, got {report:?}"
+        );
+    }
+    let (gemini_bytes, gemini_report) =
+        encode(Wire::Gemini, &ir, &gemini_profile()).expect("gemini");
+    let gemini: Value = serde_json::from_slice(&gemini_bytes).expect("json");
+    let params = gemini
+        .pointer("/tools/0/functionDeclarations/0/parameters")
+        .expect("gemini parameters");
+    assert!(
+        params.get("required").is_none(),
+        "Gemini must leave required absent, got {params}"
+    );
+    assert!(
+        !gemini_report
+            .lossy()
+            .iter()
+            .any(|event| event.detail == "required was inserted"),
+        "Gemini must not record this insert, got {gemini_report:?}"
     );
 }
 

@@ -640,7 +640,11 @@ pub(super) fn encode(
         body["system"] = system;
     }
     if !tools.is_empty() {
-        body["tools"] = Value::Array(tools.iter().map(encode_tool).collect());
+        let mut encoded = Vec::with_capacity(tools.len());
+        for (index, tool) in tools.iter().enumerate() {
+            encoded.push(encode_tool(tool, index, report));
+        }
+        body["tools"] = Value::Array(encoded);
     }
     encode_sampling(ir, &mut body, report);
     apply_cache_breakpoints(&mut body, ir, report);
@@ -1881,7 +1885,7 @@ fn fill_empty_error_tool_result(
     block
 }
 
-fn encode_tool(tool: &PreparedTool) -> Value {
+fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Value {
     match tool {
         PreparedTool::Function {
             name,
@@ -1890,7 +1894,11 @@ fn encode_tool(tool: &PreparedTool) -> Value {
             strict,
         } => {
             let mut schema = parameters.clone();
-            normalize_object_schema_required(&mut schema);
+            normalize_object_schema_required(
+                &mut schema,
+                &format!("tools[{index}].input_schema"),
+                report,
+            );
             if *strict == Some(true) {
                 strict_object_schema(&mut schema);
             }
@@ -1903,7 +1911,11 @@ fn encode_tool(tool: &PreparedTool) -> Value {
         PreparedTool::Raw(raw) => {
             let mut raw = raw.clone();
             if let Some(schema) = raw.get_mut("input_schema") {
-                normalize_object_schema_required(schema);
+                normalize_object_schema_required(
+                    schema,
+                    &format!("tools[{index}].input_schema"),
+                    report,
+                );
             }
             raw
         }
@@ -1914,11 +1926,17 @@ fn encode_tool(tool: &PreparedTool) -> Value {
 /// `required` the same way): HTTP 400 `/required: null is not of type "array"`.
 /// OpenAI rejects an object schema with no `properties` key:
 /// `object schema missing properties`.
-pub(super) fn normalize_object_schema_required(schema: &mut Value) {
-    fill_object_schema(schema);
+/// Chat, Responses, and Converse also insert an empty `required` array.
+/// That insert is a loss line.
+pub(super) fn normalize_object_schema_required(
+    schema: &mut Value,
+    path: &str,
+    report: &mut LossReport,
+) {
+    fill_object_schema(schema, path, report);
 }
 
-fn fill_object_schema(schema: &mut Value) {
+fn fill_object_schema(schema: &mut Value, path: &str, report: &mut LossReport) {
     let Some(obj) = schema.as_object_mut() else {
         return;
     };
@@ -1928,10 +1946,12 @@ fn fill_object_schema(schema: &mut Value) {
         match obj.get("required") {
             None | Some(Value::Null) => {
                 obj.insert("required".into(), json!([]));
+                report.record(path, LossAction::Degrade, "required was inserted");
             }
             Some(Value::Array(_)) => {}
             Some(_) => {
                 obj.insert("required".into(), json!([]));
+                report.record(path, LossAction::Degrade, "required was inserted");
             }
         }
         if !obj.contains_key("properties") {
@@ -1939,39 +1959,40 @@ fn fill_object_schema(schema: &mut Value) {
         }
     } else if matches!(obj.get("required"), Some(Value::Null)) {
         obj.insert("required".into(), json!([]));
+        report.record(path, LossAction::Degrade, "required was inserted");
     }
     if let Some(props) = obj.get_mut("properties").and_then(Value::as_object_mut) {
-        for child in props.values_mut() {
-            fill_object_schema(child);
+        for (key, child) in props.iter_mut() {
+            fill_object_schema(child, &format!("{path}.properties.{key}"), report);
         }
     }
     for key in ["$defs", "definitions"] {
         if let Some(defs) = obj.get_mut(key).and_then(Value::as_object_mut) {
-            for child in defs.values_mut() {
-                fill_object_schema(child);
+            for (name, child) in defs.iter_mut() {
+                fill_object_schema(child, &format!("{path}.{key}.{name}"), report);
             }
         }
     }
     if let Some(items) = obj.get_mut("items") {
         match items {
             Value::Array(list) => {
-                for item in list.iter_mut() {
-                    fill_object_schema(item);
+                for (index, item) in list.iter_mut().enumerate() {
+                    fill_object_schema(item, &format!("{path}.items[{index}]"), report);
                 }
             }
-            other => fill_object_schema(other),
+            other => fill_object_schema(other, &format!("{path}.items"), report),
         }
     }
     for key in ["anyOf", "oneOf", "allOf", "prefixItems"] {
         if let Some(Value::Array(list)) = obj.get_mut(key) {
-            for item in list.iter_mut() {
-                fill_object_schema(item);
+            for (index, item) in list.iter_mut().enumerate() {
+                fill_object_schema(item, &format!("{path}.{key}[{index}]"), report);
             }
         }
     }
     for key in ["additionalProperties", "not"] {
         if let Some(child) = obj.get_mut(key).filter(|value| value.is_object()) {
-            fill_object_schema(child);
+            fill_object_schema(child, &format!("{path}.{key}"), report);
         }
     }
 }

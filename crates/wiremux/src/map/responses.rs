@@ -574,7 +574,11 @@ pub(super) fn encode(
         body["instructions"] = json!(instructions);
     }
     if !tools.is_empty() {
-        body["tools"] = Value::Array(tools.iter().map(encode_tool).collect());
+        let mut encoded = Vec::with_capacity(tools.len());
+        for (index, tool) in tools.iter().enumerate() {
+            encoded.push(encode_tool(tool, index, report));
+        }
+        body["tools"] = Value::Array(encoded);
     }
     if !super::gpt5_sampling_params_rejected(&ir.model, ir.sampling.reasoning_effort.as_deref()) {
         super::reject_sampling_number(
@@ -1306,7 +1310,7 @@ fn encode_function_output(
     })
 }
 
-fn encode_tool(tool: &PreparedTool) -> Value {
+fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Value {
     match tool {
         PreparedTool::Function {
             name,
@@ -1315,7 +1319,11 @@ fn encode_tool(tool: &PreparedTool) -> Value {
             strict,
         } => {
             let mut parameters = parameters.clone();
-            super::messages::normalize_object_schema_required(&mut parameters);
+            super::messages::normalize_object_schema_required(
+                &mut parameters,
+                &format!("tools[{index}].parameters"),
+                report,
+            );
             if *strict == Some(true) {
                 super::messages::strict_object_schema(&mut parameters);
             }
@@ -1616,7 +1624,11 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         }
         let mut schema = schema.clone();
         if s.json_schema_strict == Some(true) {
-            super::messages::normalize_object_schema_required(&mut schema);
+            super::messages::normalize_object_schema_required(
+                &mut schema,
+                "text.format.schema",
+                report,
+            );
             super::messages::strict_object_schema(&mut schema);
         }
         let mut format = json!({

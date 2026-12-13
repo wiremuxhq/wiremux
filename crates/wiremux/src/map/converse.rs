@@ -719,7 +719,12 @@ pub(super) fn encode(
         // Bedrock rejects toolUse or toolResult history when toolConfig is
         // missing. A turn with no tool blocks can still omit the tools.
         if !none || history_needs_tool_config(&ir.items) {
-            let tools: Vec<Value> = prepared.iter().filter_map(encode_tool).collect();
+            let mut tools = Vec::new();
+            for (index, tool) in prepared.iter().enumerate() {
+                if let Some(encoded) = encode_tool(tool, index, report) {
+                    tools.push(encoded);
+                }
+            }
             if !tools.is_empty() {
                 let mut cfg = json!({ "tools": tools });
                 encode_tool_choice(&ir.sampling.tool_choice, &mut cfg);
@@ -1497,7 +1502,7 @@ fn converse_tool_input(arguments: &str, report: &mut LossReport) -> Value {
     }
 }
 
-fn encode_tool(tool: &PreparedTool) -> Option<Value> {
+fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Option<Value> {
     match tool {
         PreparedTool::Function {
             name,
@@ -1506,7 +1511,11 @@ fn encode_tool(tool: &PreparedTool) -> Option<Value> {
             strict,
         } => {
             let mut schema = parameters.clone();
-            super::messages::normalize_object_schema_required(&mut schema);
+            super::messages::normalize_object_schema_required(
+                &mut schema,
+                &format!("toolConfig.tools[{index}].toolSpec.inputSchema.json"),
+                report,
+            );
             if *strict == Some(true) {
                 super::messages::strict_object_schema(&mut schema);
             }
