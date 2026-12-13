@@ -8843,7 +8843,7 @@ fn dest_messages_output_config_effort_reaches_chat() {
 }
 
 #[test]
-fn dest_messages_output_config_format_reaches_chat() {
+fn dest_messages_output_config_format_leaves_name_unset() {
     let req = br#"{
         "model": "claude-sonnet-4",
         "max_tokens": 16,
@@ -8861,9 +8861,8 @@ fn dest_messages_output_config_format_reaches_chat() {
         Some(serde_json::json!({"type": "object", "properties": {"city": {"type": "string"}}}))
     );
     assert_eq!(
-        ir.sampling.json_schema_name.as_deref(),
-        Some("response"),
-        "dest Messages format has no name; default must be response"
+        ir.sampling.json_schema_name, None,
+        "Messages format has no name"
     );
     assert!(
         !loss_dropped(&decode_report, "sampling.json_schema"),
@@ -8871,21 +8870,13 @@ fn dest_messages_output_config_format_reaches_chat() {
     );
     let (bytes, report) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_eq!(
-        body.pointer("/response_format/type")
-            .and_then(Value::as_str),
-        Some("json_schema"),
-        "dest Messages output_config.format must reach Chat json_schema, got {body}"
-    );
-    assert_eq!(
-        body.pointer("/response_format/json_schema/schema/properties/city/type")
-            .and_then(Value::as_str),
-        Some("string"),
-        "dest Messages schema properties must reach Chat, got {body}"
+    assert!(
+        body.get("response_format").is_none(),
+        "Chat drops a schema that has no name, got {body}"
     );
     assert!(
-        !loss_dropped(&report, "sampling.json_schema"),
-        "dest Messages schema must not Drop on Chat encode, got {report:?}"
+        loss_dropped(&report, "sampling.json_schema"),
+        "Chat requires a schema name, got {report:?}"
     );
 }
 
@@ -11049,6 +11040,49 @@ fn messages_json_schema_reaches_output_config_format() {
 }
 
 #[test]
+fn gemini_json_schema_name_is_not_invented() {
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.json_schema = Some(serde_json::json!({
+            "type": "object",
+            "properties": {"a": {"type": "integer"}}
+        }));
+        s.json_schema_name = Some("Answer".into());
+        s.json_schema_strict = Some(true);
+    }));
+    let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+    assert!(
+        report
+            .lossy()
+            .iter()
+            .any(|event| event.path == "sampling.json_schema_name"),
+        "Gemini must drop json_schema_name, got {report:?}"
+    );
+    let (decoded, _) = decode(Wire::Gemini, &bytes).expect("decode");
+    assert_eq!(
+        decoded.sampling.json_schema_name, None,
+        "Gemini decode must not invent json_schema_name"
+    );
+}
+
+#[test]
+fn messages_json_schema_name_decodes_none() {
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.json_schema = Some(serde_json::json!({
+            "type": "object",
+            "properties": {"a": {"type": "integer"}}
+        }));
+        s.json_schema_name = Some("Answer".into());
+        s.json_schema_strict = Some(true);
+    }));
+    let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let (decoded, _) = decode(Wire::Messages, &bytes).expect("decode");
+    assert_eq!(
+        decoded.sampling.json_schema_name, None,
+        "Messages decode must not invent json_schema_name"
+    );
+}
+
+#[test]
 fn gemini_json_schema_round_trips() {
     let req = br#"{
         "model": "gemini-2.5-pro",
@@ -11087,7 +11121,7 @@ fn gemini_json_schema_round_trips() {
 }
 
 #[test]
-fn dest_gemini_response_schema_reaches_chat_json_schema() {
+fn dest_gemini_response_schema_leaves_name_unset() {
     let req = br#"{
         "model": "gemini-2.5-flash",
         "contents": [{"role": "user", "parts": [{"text": "city"}]}],
@@ -11097,28 +11131,21 @@ fn dest_gemini_response_schema_reaches_chat_json_schema() {
         }
     }"#;
     let (ir, _) = decode(Wire::Gemini, req).expect("decode dest Gemini");
+    assert_eq!(ir.sampling.json_schema_name, None);
     let (bytes, report) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode Chat");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_eq!(
-        body.pointer("/response_format/type")
-            .and_then(Value::as_str),
-        Some("json_schema"),
-        "dest Gemini responseSchema must reach Chat json_schema, got {body}"
-    );
-    assert_eq!(
-        body.pointer("/response_format/json_schema/schema/properties/city/type")
-            .and_then(Value::as_str),
-        Some("string"),
-        "dest Gemini schema properties must reach Chat, got {body}"
+    assert!(
+        body.get("response_format").is_none(),
+        "Chat drops a Gemini schema that has no name, got {body}"
     );
     assert!(
-        !loss_dropped(&report, "sampling.json_schema"),
-        "dest Gemini schema must not Drop on Chat encode, got {report:?}"
+        loss_dropped(&report, "sampling.json_schema"),
+        "Chat requires a schema name, got {report:?}"
     );
 }
 
 #[test]
-fn dest_gemini_response_format_schema_reaches_chat() {
+fn dest_gemini_response_format_schema_leaves_name_unset() {
     let req = br#"{
         "model": "gemini-2.5-flash",
         "contents": [{"role": "user", "parts": [{"text": "city"}]}],
@@ -11132,23 +11159,16 @@ fn dest_gemini_response_format_schema_reaches_chat() {
         }
     }"#;
     let (ir, _) = decode(Wire::Gemini, req).expect("decode dest Gemini");
+    assert_eq!(ir.sampling.json_schema_name, None);
     let (bytes, report) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode Chat");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_eq!(
-        body.pointer("/response_format/type")
-            .and_then(Value::as_str),
-        Some("json_schema"),
-        "dest Gemini responseFormat.text.schema must reach Chat json_schema, got {body}"
-    );
-    assert_eq!(
-        body.pointer("/response_format/json_schema/schema/properties/city/type")
-            .and_then(Value::as_str),
-        Some("string"),
-        "dest Gemini responseFormat schema properties must reach Chat, got {body}"
+    assert!(
+        body.get("response_format").is_none(),
+        "Chat drops a Gemini responseFormat schema that has no name, got {body}"
     );
     assert!(
-        !loss_dropped(&report, "sampling.json_schema"),
-        "dest Gemini responseFormat schema must not Drop on Chat encode, got {report:?}"
+        loss_dropped(&report, "sampling.json_schema"),
+        "Chat requires a schema name, got {report:?}"
     );
 }
 

@@ -480,7 +480,7 @@ fn decode_output_config_schema(value: &Value) -> (Option<Value>, Option<String>)
         return (None, None);
     }
     match format.get("schema").filter(|v| v.is_object()).cloned() {
-        Some(schema) => (Some(schema), Some("response".into())),
+        Some(schema) => (Some(schema), None),
         None => (None, None),
     }
 }

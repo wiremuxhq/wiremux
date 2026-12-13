@@ -469,10 +469,6 @@ fn decode_sampling(value: &Value, report: &mut LossReport) -> IrSampling {
             "json_schema requires object schema",
         );
     }
-    let json_schema_name = json_schema
-        .as_ref()
-        .is_some()
-        .then(|| "response".to_string());
     let json_object = gemini_json_object(cfg, json_schema.is_some());
     gemini_drop_speech_language(cfg, report);
     let top_logprobs = u32_field(cfg, "logprobs").or_else(|| u32_field(cfg, "top_logprobs"));
@@ -501,7 +497,7 @@ fn decode_sampling(value: &Value, report: &mut LossReport) -> IrSampling {
             .filter(|s| !s.trim().is_empty()),
         max_reasoning_tokens: None,
         json_schema,
-        json_schema_name,
+        json_schema_name: None,
         json_schema_description: None,
         json_schema_strict: None,
         json_object,
@@ -1656,6 +1652,13 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             relax_gemini_schema(&mut schema, report, "sampling.json_schema");
             cfg["responseMimeType"] = json!("application/json");
             cfg["responseSchema"] = schema;
+            if s.json_schema_name.is_some() {
+                report.record(
+                    "sampling.json_schema_name",
+                    LossAction::Drop,
+                    "gemini responseSchema has no name",
+                );
+            }
         } else {
             report.record(
                 "sampling.json_schema",

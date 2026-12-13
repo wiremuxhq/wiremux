@@ -4985,7 +4985,7 @@ chat_path = "/v1/chat/completions"
 }
 
 #[test]
-fn proxy_dest_gemini_response_schema_reaches_chat() {
+fn proxy_dest_gemini_response_schema_drops_without_a_name() {
     let upstream = TcpListener::bind("127.0.0.1:0").expect("upstream bind");
     let upstream_addr = upstream.local_addr().expect("addr");
     let upstream_thread = std::thread::spawn(move || {
@@ -4994,8 +4994,8 @@ fn proxy_dest_gemini_response_schema_reaches_chat() {
         let n = stream.read(&mut buf).unwrap_or(0);
         let req = String::from_utf8_lossy(&buf[..n]);
         assert!(
-            req.contains("\"type\":\"json_schema\"") && req.contains("\"city\""),
-            "dest Gemini responseSchema must reach Chat json_schema, got: {req}"
+            !req.contains("response_format") && !req.contains("json_schema"),
+            "a Gemini schema with no name must not reach Chat, got: {req}"
         );
         let body = r#"{"id":"1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"city\":\"Paris\"}"},"finish_reason":"stop"}]}"#;
         let resp = format!(
@@ -5060,7 +5060,7 @@ chat_path = "/v1/chat/completions"
 }
 
 #[test]
-fn proxy_dest_gemini_response_format_reaches_chat() {
+fn proxy_dest_gemini_response_format_drops_without_a_name() {
     let upstream = TcpListener::bind("127.0.0.1:0").expect("upstream bind");
     let upstream_addr = upstream.local_addr().expect("addr");
     let upstream_thread = std::thread::spawn(move || {
@@ -5069,8 +5069,8 @@ fn proxy_dest_gemini_response_format_reaches_chat() {
         let n = stream.read(&mut buf).unwrap_or(0);
         let req = String::from_utf8_lossy(&buf[..n]);
         assert!(
-            req.contains("\"type\":\"json_schema\"") && req.contains("\"city\""),
-            "dest Gemini responseFormat.text.schema must reach Chat json_schema, got: {req}"
+            !req.contains("response_format") && !req.contains("json_schema"),
+            "a Gemini responseFormat schema with no name must not reach Chat, got: {req}"
         );
         let body = r#"{"id":"1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"city\":\"Paris\"}"},"finish_reason":"stop"}]}"#;
         let resp = format!(
@@ -5612,7 +5612,7 @@ chat_path = "/v1/chat/completions"
 }
 
 #[test]
-fn proxy_dest_messages_output_config_format_reaches_chat() {
+fn proxy_dest_messages_output_config_format_drops_without_a_name() {
     let upstream = TcpListener::bind("127.0.0.1:0").expect("upstream bind");
     let upstream_addr = upstream.local_addr().expect("addr");
     let upstream_thread = std::thread::spawn(move || {
@@ -5621,10 +5621,8 @@ fn proxy_dest_messages_output_config_format_reaches_chat() {
         let n = stream.read(&mut buf).unwrap_or(0);
         let req = String::from_utf8_lossy(&buf[..n]);
         assert!(
-            req.contains("response_format")
-                && req.contains("\"type\":\"json_schema\"")
-                && req.contains("\"city\""),
-            "dest Messages output_config.format must reach Chat response_format, got: {req}"
+            !req.contains("response_format") && !req.contains("json_schema"),
+            "a Messages schema with no name must not reach Chat, got: {req}"
         );
         let body = r#"{"id":"1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"city\":\"Paris\"}"},"finish_reason":"stop"}]}"#;
         let resp = format!(
@@ -5692,8 +5690,8 @@ chat_path = "/v1/chat/completions"
         "dest Messages output_config.format follow-up must remap, got: {resp}"
     );
     assert!(
-        !dump.contains("sampling.json_schema"),
-        "--dump-loss must not Drop sampling.json_schema, got: {dump}"
+        dump.contains("sampling.json_schema"),
+        "--dump-loss must Drop the nameless schema, got: {dump}"
     );
 }
 

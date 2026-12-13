@@ -114,6 +114,8 @@ pub struct IrSampling {
     pub json_schema: Option<serde_json::Value>,
     /// Optional schema name (Responses `text.format.name` / Chat json_schema.name /
     /// Converse `outputConfig.textFormat.structure.jsonSchema.name`).
+    /// Gemini and Messages have no name slot. Encode records a drop, and
+    /// decode leaves the name unset.
     pub json_schema_name: Option<String>,
     /// Chat `response_format.json_schema.description`, Responses
     /// `text.format.description`, and Converse
