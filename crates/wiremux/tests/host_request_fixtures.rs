@@ -1,7 +1,7 @@
 //! Request fixtures Bline still asserts in host tests.
 //! Each case is one [`IrRequest`] in and one JSON object out.
-//! Effort budgets (24576, Messages 32768, and so on) are applied by the
-//! host before encode. These tests send that IR.
+//! Effort budgets the host set (for example 24576) are on the IR.
+//! These tests send that IR.
 
 use serde_json::{Value, json};
 use wiremux::{
@@ -727,9 +727,9 @@ fn messages_request_fixtures_match_host_encode() {
             },
         )),
     );
-    let budget = high["thinking"]["budget_tokens"].as_u64().unwrap();
-    assert_eq!(budget, 32768);
-    assert!(high["max_tokens"].as_u64().unwrap() > budget);
+    assert!(high.get("thinking").is_none(), "{high}");
+    assert_eq!(high["output_config"]["effort"], "high");
+    assert_eq!(high["max_tokens"], 4096);
 
     let capped = body(
         Wire::Messages,
@@ -743,22 +743,14 @@ fn messages_request_fixtures_match_host_encode() {
     assert_eq!(capped["thinking"]["budget_tokens"], 15000);
     assert!(capped["max_tokens"].as_u64().unwrap() > 15000);
 
-    for (effort, want) in [
-        ("low", 4096),
-        ("medium", 10240),
-        ("high", 32768),
-        ("xhigh", 65536),
-    ] {
+    for effort in ["low", "medium", "high", "xhigh"] {
         let ir = IrRequest::new("claude-haiku-4-5", vec![user("hi")]).with_sampling(
             IrSampling::patch(|s| s.reasoning_effort = Some(effort.into())),
         );
         let json = body(Wire::Messages, &ir);
-        let budget = json["thinking"]["budget_tokens"].as_u64().unwrap();
-        assert_eq!(budget, want, "{effort}");
-        assert!(
-            json["max_tokens"].as_u64().unwrap() > budget,
-            "{effort} {json}"
-        );
+        assert!(json.get("thinking").is_none(), "{effort} {json}");
+        assert_eq!(json["output_config"]["effort"], effort, "{effort}");
+        assert_eq!(json["max_tokens"], 4096, "{effort} {json}");
     }
 }
 

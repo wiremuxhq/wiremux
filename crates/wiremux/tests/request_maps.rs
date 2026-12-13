@@ -6063,21 +6063,66 @@ fn messages_encode_emits_thinking_from_include_thoughts_and_budget() {
 }
 
 #[test]
-fn messages_encode_effort_high_maps_to_thinking_budget() {
+fn messages_reasoning_effort_none_does_not_enable_thinking() {
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.reasoning_effort = Some("none".into());
+        s.temperature = Some(0.0);
+        s.max_tokens = Some(64);
+    }));
+    let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert!(
+        body.get("thinking").is_none(),
+        "none must not enable thinking, got {body}"
+    );
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&serde_json::json!(64)),
+        "none must not raise max_tokens, got {body}"
+    );
+    assert_eq!(
+        body.get("temperature").and_then(Value::as_f64),
+        Some(0.0),
+        "none must keep temperature 0, got {body}"
+    );
+}
+
+#[test]
+fn messages_reasoning_effort_is_not_both_budget_and_output_config() {
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.reasoning_effort = Some("high".into());
+    }));
+    let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let has_budget = body.pointer("/thinking/budget_tokens").is_some();
+    let has_effort = body.pointer("/output_config/effort").is_some();
+    assert!(
+        !(has_budget && has_effort),
+        "high must not be both a thinking budget and output_config.effort, got {body}"
+    );
+}
+
+#[test]
+fn messages_encode_effort_high_is_output_config_not_a_budget() {
     let ir = user_ir(IrSampling::patch(|s| {
         s.reasoning_effort = Some("high".into());
     }));
     let (bytes, report) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_eq!(
-        body.pointer("/thinking/type").and_then(Value::as_str),
-        Some("enabled"),
-        "effort must enable thinking, got {body}"
+    assert!(
+        body.get("thinking").is_none(),
+        "effort must not invent thinking, got {body}"
     );
     assert_eq!(
-        body.pointer("/thinking/budget_tokens"),
-        Some(&serde_json::json!(32768)),
-        "high effort default budget, got {body}"
+        body.pointer("/output_config/effort")
+            .and_then(Value::as_str),
+        Some("high"),
+        "high must stay output_config.effort, got {body}"
+    );
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&serde_json::json!(4096)),
+        "effort must not raise max_tokens, got {body}"
     );
     assert!(
         !loss_dropped(&report, "sampling.reasoning_effort"),
