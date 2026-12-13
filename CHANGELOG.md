@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.20](https://github.com/wiremuxhq/wiremux/compare/v0.11.19...v0.11.20) (2026-12-13)
+
+
+### Bug Fixes
+
+* keep Chat tool text with the call and record required inserts ([#799](https://github.com/wiremuxhq/wiremux/issues/799)) ([625e845](https://github.com/wiremuxhq/wiremux/commit/625e845e18ee700f65dcadc5da54a9f848204e24)), closes [#796](https://github.com/wiremuxhq/wiremux/issues/796) [#797](https://github.com/wiremuxhq/wiremux/issues/797)
+* keep one-shot stream tool identity and stop fields ([#798](https://github.com/wiremuxhq/wiremux/issues/798)) ([0f4c99b](https://github.com/wiremuxhq/wiremux/commit/0f4c99b67a1762bef3afce17c6e755a169e5cff1))
+* **stream:** reject empty stream frames and keep Gemini call identity ([#790](https://github.com/wiremuxhq/wiremux/issues/790)) ([f02829b](https://github.com/wiremuxhq/wiremux/commit/f02829b0cdd28fa71f70de5971fbc20dbdbe81c2))
+
 ## [0.11.19](https://github.com/wiremuxhq/wiremux/compare/v0.11.18...v0.11.19) (2026-12-05)
 
 
