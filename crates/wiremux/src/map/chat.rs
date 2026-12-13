@@ -795,8 +795,9 @@ fn encode_assistant(
     (msg, 1 + extra)
 }
 
-/// A following assistant text item is part of that same Chat message,
-/// and the tool result stays the next message.
+/// A following assistant is the same Chat message only when that
+/// assistant is not followed by its own tool call. The tool result
+/// stays the next message.
 fn encode_standalone_function_calls(
     ir: &IrRequest,
     start: usize,
@@ -804,15 +805,22 @@ fn encode_standalone_function_calls(
 ) -> (Value, usize) {
     let (calls, mut consumed) = take_function_calls(ir, start, report);
     let mut content = Value::Null;
-    if let Some(IrItem::Assistant { parts, phase }) = ir.items.get(start + consumed) {
-        super::drop_assistant_phase(phase, &format!("items[{}].phase", start + consumed), report);
-        let encoded = encode_parts(parts, report);
-        let empty = encoded.as_str().is_some_and(|text| text.is_empty())
-            || encoded.as_array().is_some_and(|parts| parts.is_empty());
-        if !empty {
-            content = encoded;
+    let assistant_at = start + consumed;
+    if let Some(IrItem::Assistant { parts, phase }) = ir.items.get(assistant_at) {
+        let followed_by_call = matches!(
+            ir.items.get(assistant_at + 1),
+            Some(IrItem::FunctionCall { .. } | IrItem::CustomToolCall { .. })
+        );
+        if !followed_by_call {
+            super::drop_assistant_phase(phase, &format!("items[{assistant_at}].phase"), report);
+            let encoded = encode_parts(parts, report);
+            let empty = encoded.as_str().is_some_and(|text| text.is_empty())
+                || encoded.as_array().is_some_and(|parts| parts.is_empty());
+            if !empty {
+                content = encoded;
+            }
+            consumed += 1;
         }
-        consumed += 1;
     }
     (
         json!({

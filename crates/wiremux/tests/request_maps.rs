@@ -7039,6 +7039,58 @@ fn chat_function_call_then_assistant_text_is_one_message() {
 }
 
 #[test]
+fn chat_tool_only_message_does_not_take_the_next_turn_text() {
+    let ir = IrRequest::new(
+        "gpt-4",
+        vec![
+            IrItem::FunctionCall {
+                call_id: "c1".into(),
+                name: "ping".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            },
+            IrItem::Assistant {
+                phase: None,
+                parts: vec![IrPart::Text("ok".into())],
+            },
+            IrItem::FunctionCall {
+                call_id: "c2".into(),
+                name: "pong".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let messages = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .expect("messages");
+    assert_eq!(messages.len(), 2, "two assistant turns, got {body}");
+    assert_eq!(messages[0].get("content"), Some(&Value::Null), "{body}");
+    assert_eq!(
+        messages[0]
+            .pointer("/tool_calls/0/id")
+            .and_then(Value::as_str),
+        Some("c1"),
+        "{body}"
+    );
+    assert_eq!(
+        messages[1].get("content").and_then(Value::as_str),
+        Some("ok"),
+        "{body}"
+    );
+    assert_eq!(
+        messages[1]
+            .pointer("/tool_calls/0/id")
+            .and_then(Value::as_str),
+        Some("c2"),
+        "{body}"
+    );
+}
+
+#[test]
 fn messages_parallel_function_calls_are_one_assistant_message() {
     let ir = IrRequest::new(
         "claude-haiku-4-5",
@@ -11080,6 +11132,56 @@ fn messages_json_schema_name_decodes_none() {
         decoded.sampling.json_schema_name, None,
         "Messages decode must not invent json_schema_name"
     );
+}
+
+#[test]
+fn gemini_json_schema_name_without_schema_records_loss() {
+    for schema in [None, Some(serde_json::json!(["not", "object"]))] {
+        let ir = user_ir(IrSampling::patch(|s| {
+            s.json_schema = schema.clone();
+            s.json_schema_name = Some("Answer".into());
+        }));
+        let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            body.pointer("/generationConfig/responseSchema").is_none(),
+            "no object schema must not write responseSchema, got {body}"
+        );
+        assert_eq!(
+            report
+                .lossy()
+                .iter()
+                .filter(|event| event.path == "sampling.json_schema_name")
+                .count(),
+            1,
+            "name drop must be recorded once, got {report:?}"
+        );
+    }
+}
+
+#[test]
+fn messages_json_schema_name_without_schema_records_loss() {
+    for schema in [None, Some(serde_json::json!(["not", "object"]))] {
+        let ir = user_ir(IrSampling::patch(|s| {
+            s.json_schema = schema.clone();
+            s.json_schema_name = Some("Answer".into());
+        }));
+        let (bytes, report) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            body.pointer("/output_config/format").is_none(),
+            "no object schema must not write format, got {body}"
+        );
+        assert_eq!(
+            report
+                .lossy()
+                .iter()
+                .filter(|event| event.path == "sampling.json_schema_name")
+                .count(),
+            1,
+            "name drop must be recorded once, got {report:?}"
+        );
+    }
 }
 
 #[test]

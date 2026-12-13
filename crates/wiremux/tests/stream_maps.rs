@@ -6392,6 +6392,73 @@ fn messages_stream_keeps_stop_sequence_on_message_delta() {
 }
 
 #[test]
+fn messages_message_delta_keeps_container_beside_stop_sequence() {
+    let container = json!({ "id": "cont_1" });
+    let raw = RawSse {
+        event: Some("message_delta".into()),
+        data: json!({
+            "type": "message_delta",
+            "delta": { "stop_sequence": "END" },
+            "container": container
+        })
+        .to_string(),
+    };
+    let events = decode_stream_events(Wire::Messages, &raw, &messages_profile()).expect("decode");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, IrStreamEvent::StopSequence { text } if text == "END")),
+        "stop sequence missing: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            IrStreamEvent::Container { value } if value == &container
+        )),
+        "container missing beside stop sequence: {events:?}"
+    );
+}
+
+#[test]
+fn messages_message_delta_keeps_container_beside_diagnostics() {
+    let container = json!({ "id": "cont_1" });
+    let raw = RawSse {
+        event: Some("message_delta".into()),
+        data: json!({
+            "type": "message_delta",
+            "delta": {},
+            "diagnostics": { "cache_miss_reason": "ttl" },
+            "container": container
+        })
+        .to_string(),
+    };
+    let events = decode_stream_events(Wire::Messages, &raw, &messages_profile()).expect("decode");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            IrStreamEvent::Diagnostics { cache_miss_reason }
+                if cache_miss_reason == "ttl"
+        )),
+        "diagnostics missing: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            IrStreamEvent::Container { value } if value == &container
+        )),
+        "container missing beside diagnostics: {events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, IrStreamEvent::Container { .. }))
+            .count(),
+        1,
+        "container must not be duplicated: {events:?}"
+    );
+}
+
+#[test]
 fn dest_chat_complete_service_tier_remaps_dest_messages_usage_service_tier() {
     let body = serde_json::to_vec(&json!({
         "id": "chatcmpl-r67",

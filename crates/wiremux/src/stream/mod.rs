@@ -499,26 +499,29 @@ fn decode_with_gemini_cursor(
         // Usage still rides on a stop-sequence frame that has no stop reason.
         let add_delta_usage = finish_delta
             || (name == "message_delta" && matches!(first, IrStreamEvent::StopSequence { .. }));
-        let keep_container = matches!(
-            first,
-            IrStreamEvent::Usage { .. } | IrStreamEvent::FinishReason { .. }
-        );
-        if keep_container {
-            let event = if name == "message_start" {
-                value
-                    .pointer("/message/container")
-                    .filter(|container| container.is_object())
-                    .map(|container| IrStreamEvent::Container {
-                        value: container.clone(),
-                    })
-            } else if name == "message_delta" {
-                messages::message_delta_container(&value)
-            } else {
-                None
-            };
-            if let Some(event) = event {
-                out.push(event);
-            }
+        // A message_delta attaches container, context, and diagnostics
+        // whenever those objects are present, including when the first
+        // event is StopSequence or Diagnostics. An object that is already
+        // first is not pushed again. message_start still attaches its
+        // container only beside usage or a finish reason.
+        if name == "message_start"
+            && matches!(
+                first,
+                IrStreamEvent::Usage { .. } | IrStreamEvent::FinishReason { .. }
+            )
+            && let Some(container) = value
+                .pointer("/message/container")
+                .filter(|container| container.is_object())
+        {
+            out.push(IrStreamEvent::Container {
+                value: container.clone(),
+            });
+        }
+        if name == "message_delta"
+            && !matches!(first, IrStreamEvent::Container { .. })
+            && let Some(event) = messages::message_delta_container(&value)
+        {
+            out.push(event);
         }
         if finish_delta
             && let Some(text) = value
@@ -531,19 +534,13 @@ fn decode_with_gemini_cursor(
             });
         }
         if name == "message_delta"
-            && matches!(
-                first,
-                IrStreamEvent::FinishReason { .. } | IrStreamEvent::Usage { .. }
-            )
+            && !matches!(first, IrStreamEvent::ContextManagement { .. })
             && let Some(managed) = messages::message_delta_context(&value)
         {
             out.push(managed);
         }
         if name == "message_delta"
-            && matches!(
-                first,
-                IrStreamEvent::FinishReason { .. } | IrStreamEvent::Usage { .. }
-            )
+            && !matches!(first, IrStreamEvent::Diagnostics { .. })
             && let Some(diagnostics) = messages::message_delta_diagnostics(&value)
         {
             out.push(diagnostics);

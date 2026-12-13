@@ -1579,6 +1579,15 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             "no slot",
         );
     }
+    // No name slot. The loss line is recorded whenever the name is set,
+    // including when no object schema is written.
+    if s.json_schema_name.is_some() {
+        report.record(
+            "sampling.json_schema_name",
+            LossAction::Drop,
+            "gemini responseSchema has no name",
+        );
+    }
     if let Some(max) = s.max_tokens {
         cfg["maxOutputTokens"] = json!(max);
     }
@@ -1652,13 +1661,6 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             relax_gemini_schema(&mut schema, report, "sampling.json_schema");
             cfg["responseMimeType"] = json!("application/json");
             cfg["responseSchema"] = schema;
-            if s.json_schema_name.is_some() {
-                report.record(
-                    "sampling.json_schema_name",
-                    LossAction::Drop,
-                    "gemini responseSchema has no name",
-                );
-            }
         } else {
             report.record(
                 "sampling.json_schema",
