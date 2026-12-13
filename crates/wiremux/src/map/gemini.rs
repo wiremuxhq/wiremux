@@ -706,8 +706,8 @@ pub(crate) fn gemini_service_tier(tier: &str) -> Option<(String, Option<&'static
     }
 }
 
-/// Official `thinkingLevel` is `low` | `medium` | `high` | `minimal`.
-/// `xhigh` / `x-high` degrade to `high`. Other nonempty values emit lowercase.
+/// Official `thinkingLevel` passes `low`, `medium`, `high`, `minimal`, and
+/// `xhigh` through in lowercase. `x-high` is the spelling alias of `xhigh`.
 fn gemini_thinking_level(effort: &str) -> Option<(String, Option<&'static str>)> {
     let trimmed = effort.trim();
     if trimmed.is_empty() {
@@ -715,7 +715,7 @@ fn gemini_thinking_level(effort: &str) -> Option<(String, Option<&'static str>)>
     }
     let lower = trimmed.to_ascii_lowercase();
     match lower.as_str() {
-        "xhigh" | "x-high" => Some(("high".into(), Some("xhigh maps to high"))),
+        "x-high" => Some(("xhigh".into(), None)),
         _ => Some((lower, None)),
     }
 }

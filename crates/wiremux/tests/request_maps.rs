@@ -6524,7 +6524,7 @@ fn gemini_encode_thinking_level_is_lowercase() {
 }
 
 #[test]
-fn gemini_encode_xhigh_effort_degrades_to_high() {
+fn gemini_xhigh_thinking_level_stays_xhigh() {
     for effort in ["xhigh", "x-high", "XHIGH", "X-High"] {
         let ir = user_ir(IrSampling::patch(|s| {
             s.reasoning_effort = Some(effort.into());
@@ -6534,12 +6534,15 @@ fn gemini_encode_xhigh_effort_degrades_to_high() {
         assert_eq!(
             body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
                 .and_then(Value::as_str),
-            Some("high"),
-            "{effort} must map to thinkingLevel high, got {body}"
+            Some("xhigh"),
+            "{effort} must stay thinkingLevel xhigh, got {body}"
         );
         assert!(
-            loss_degraded(&report, "sampling.reasoning_effort"),
-            "{effort} must Degrade to high, got {report:?}"
+            !report
+                .events
+                .iter()
+                .any(|event| event.detail == "xhigh maps to high"),
+            "{effort} must not record xhigh maps to high, got {report:?}"
         );
         assert!(
             body.pointer("/generationConfig/thinkingConfig/thinkingBudget")
@@ -6547,6 +6550,22 @@ fn gemini_encode_xhigh_effort_degrades_to_high() {
             "{effort} must not invent thinkingBudget, got {body}"
         );
     }
+
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.reasoning_effort = Some("high".into());
+    }));
+    let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
+            .and_then(Value::as_str),
+        Some("high"),
+        "high must stay thinkingLevel high, got {body}"
+    );
+    assert!(
+        !loss_degraded(&report, "sampling.reasoning_effort"),
+        "high must not Degrade, got {report:?}"
+    );
 }
 
 #[test]
