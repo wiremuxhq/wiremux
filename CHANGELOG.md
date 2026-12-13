@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.21](https://github.com/wiremuxhq/wiremux/compare/v0.11.20...v0.11.21) (2026-12-13)
+
+
+### Bug Fixes
+
+* keep Chat turns, Messages delta objects, and schema name loss ([#810](https://github.com/wiremuxhq/wiremux/issues/810)) ([4c8a6a2](https://github.com/wiremuxhq/wiremux/commit/4c8a6a2c6f4111dd5db3988fa39487e69458202e))
+* **map:** stop silent sampling rewrites on Gemini, Messages, and Converse ([#805](https://github.com/wiremuxhq/wiremux/issues/805)) ([d6699e0](https://github.com/wiremuxhq/wiremux/commit/d6699e0d2d66379ceeb9333ed1af1c6430acb023))
+
 ## [0.11.20](https://github.com/wiremuxhq/wiremux/compare/v0.11.19...v0.11.20) (2026-12-13)
 
 
