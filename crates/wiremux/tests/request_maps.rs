@@ -6614,6 +6614,30 @@ fn gemini_xhigh_thinking_level_stays_xhigh() {
 }
 
 #[test]
+fn gemini_unmapped_thinking_level_records_loss() {
+    for effort in ["none", "max"] {
+        let ir = user_ir(IrSampling::patch(|s| {
+            s.reasoning_effort = Some(effort.into());
+        }));
+        let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            report
+                .lossy()
+                .iter()
+                .any(|event| event.path == "sampling.reasoning_effort"),
+            "{effort} must be lossy, got {report:?}"
+        );
+        assert_ne!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
+                .and_then(Value::as_str),
+            Some(effort),
+            "{effort} must not be thinkingLevel, got {body}"
+        );
+    }
+}
+
+#[test]
 fn gemini_encode_empty_effort_does_not_invent_thinking_level() {
     for effort in ["", "  \t"] {
         let ir = user_ir(IrSampling::patch(|s| {

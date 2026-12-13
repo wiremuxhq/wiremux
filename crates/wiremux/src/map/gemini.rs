@@ -708,16 +708,23 @@ pub(crate) fn gemini_service_tier(tier: &str) -> Option<(String, Option<&'static
 
 /// Official `thinkingLevel` passes `low`, `medium`, `high`, `minimal`, and
 /// `xhigh` through in lowercase. `x-high` is the spelling alias of `xhigh`.
-fn gemini_thinking_level(effort: &str) -> Option<(String, Option<&'static str>)> {
+/// Any other nonempty value is a loss line and is not written as `thinkingLevel`.
+enum GeminiThinkingLevel {
+    Emit(String),
+    Unmapped,
+}
+
+fn gemini_thinking_level(effort: &str) -> Option<GeminiThinkingLevel> {
     let trimmed = effort.trim();
     if trimmed.is_empty() {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    match lower.as_str() {
-        "x-high" => Some(("xhigh".into(), None)),
-        _ => Some((lower, None)),
-    }
+    Some(match lower.as_str() {
+        "low" | "medium" | "high" | "minimal" | "xhigh" => GeminiThinkingLevel::Emit(lower),
+        "x-high" => GeminiThinkingLevel::Emit("xhigh".into()),
+        _ => GeminiThinkingLevel::Unmapped,
+    })
 }
 
 fn decode_tool_choice(value: &Value) -> IrToolChoice {
@@ -1618,7 +1625,19 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         .reasoning_effort
         .as_deref()
         .and_then(gemini_thinking_level);
-    if s.include_thoughts.is_some() || thinking_budget.is_some() || thinking_level.is_some() {
+    let emitted_level = match thinking_level {
+        Some(GeminiThinkingLevel::Emit(level)) => Some(level),
+        Some(GeminiThinkingLevel::Unmapped) => {
+            report.record(
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "unmapped effort",
+            );
+            None
+        }
+        None => None,
+    };
+    if s.include_thoughts.is_some() || thinking_budget.is_some() || emitted_level.is_some() {
         let mut tc = json!({});
         if let Some(include) = s.include_thoughts {
             tc["includeThoughts"] = json!(include);
@@ -1626,11 +1645,8 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         if let Some(budget) = thinking_budget {
             tc["thinkingBudget"] = json!(budget);
         }
-        if let Some((level, degrade)) = thinking_level {
+        if let Some(level) = emitted_level {
             tc["thinkingLevel"] = json!(level);
-            if let Some(detail) = degrade {
-                report.record("sampling.reasoning_effort", LossAction::Degrade, detail);
-            }
         }
         cfg["thinkingConfig"] = tc;
     }
