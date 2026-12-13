@@ -16563,7 +16563,66 @@ fn converse_encode_x_high_effort_degrades_to_xhigh() {
 }
 
 #[test]
-fn converse_none_tool_choice_omits_tool_config() {
+fn converse_named_tool_choice_without_tools_records_loss() {
+    for choice in [
+        IrToolChoice::Named("ping".into()),
+        IrToolChoice::Required,
+        IrToolChoice::None,
+    ] {
+        let ir = user_ir(IrSampling::patch(|s| {
+            s.tool_choice = choice.clone();
+        }));
+        let (bytes, report) = encode(Wire::Converse, &ir, &converse_profile()).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            body.get("toolConfig").is_none(),
+            "{choice:?} must not invent toolConfig, got {body}"
+        );
+        assert!(
+            report
+                .lossy()
+                .iter()
+                .any(|event| event.path == "sampling.tool_choice"),
+            "{choice:?} must record sampling.tool_choice, got {report:?}"
+        );
+    }
+}
+
+#[test]
+fn converse_tool_choice_none_keeps_tool_specs() {
+    let ir = IrRequest::new(
+        "amazon.nova-lite-v1:0",
+        vec![IrItem::User {
+            parts: vec![IrPart::Text("hi".into())],
+        }],
+    )
+    .with_tools(vec![IrTool::Function {
+        name: "ping".into(),
+        description: "d".into(),
+        parameters: serde_json::json!({"type": "object", "properties": {}}),
+        strict: None,
+    }])
+    .with_sampling(IrSampling::patch(|s| {
+        s.tool_choice = IrToolChoice::None;
+    }));
+    let (bytes, report) = encode(Wire::Converse, &ir, &converse_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/toolConfig/tools/0/toolSpec/name")
+            .and_then(Value::as_str),
+        Some("ping"),
+        "None must keep the tool spec, got {body}"
+    );
+    assert!(
+        report.lossy().iter().any(|event| {
+            event.path == "sampling.tool_choice" && event.detail.contains("no none slot")
+        }),
+        "None must still record no none slot, got {report:?}"
+    );
+}
+
+#[test]
+fn converse_none_tool_choice_keeps_specs_without_a_choice() {
     let ir = IrRequest::new(
         "amazon.nova-lite-v1:0",
         vec![IrItem::User {
@@ -16582,9 +16641,11 @@ fn converse_none_tool_choice_omits_tool_config() {
     }));
     let (bytes, report) = encode(Wire::Converse, &ir, &converse_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert!(
-        body.get("toolConfig").is_none(),
-        "None must omit toolConfig; Bedrock has no none slot, got {body}"
+    assert_eq!(
+        body.pointer("/toolConfig/tools/0/toolSpec/name")
+            .and_then(Value::as_str),
+        Some("lookup"),
+        "None must keep the tool spec, got {body}"
     );
     assert!(
         body.pointer("/toolConfig/toolChoice/auto").is_none(),

@@ -305,6 +305,8 @@ impl IrSampling {
     }
 }
 
+/// A Converse `Named`, `Required`, or `None` choice with an empty tool
+/// list is a loss line.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum IrToolChoice {
