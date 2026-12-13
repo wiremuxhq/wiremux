@@ -11135,6 +11135,56 @@ fn messages_json_schema_name_decodes_none() {
 }
 
 #[test]
+fn gemini_json_schema_name_without_schema_records_loss() {
+    for schema in [None, Some(serde_json::json!(["not", "object"]))] {
+        let ir = user_ir(IrSampling::patch(|s| {
+            s.json_schema = schema.clone();
+            s.json_schema_name = Some("Answer".into());
+        }));
+        let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            body.pointer("/generationConfig/responseSchema").is_none(),
+            "no object schema must not write responseSchema, got {body}"
+        );
+        assert_eq!(
+            report
+                .lossy()
+                .iter()
+                .filter(|event| event.path == "sampling.json_schema_name")
+                .count(),
+            1,
+            "name drop must be recorded once, got {report:?}"
+        );
+    }
+}
+
+#[test]
+fn messages_json_schema_name_without_schema_records_loss() {
+    for schema in [None, Some(serde_json::json!(["not", "object"]))] {
+        let ir = user_ir(IrSampling::patch(|s| {
+            s.json_schema = schema.clone();
+            s.json_schema_name = Some("Answer".into());
+        }));
+        let (bytes, report) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            body.pointer("/output_config/format").is_none(),
+            "no object schema must not write format, got {body}"
+        );
+        assert_eq!(
+            report
+                .lossy()
+                .iter()
+                .filter(|event| event.path == "sampling.json_schema_name")
+                .count(),
+            1,
+            "name drop must be recorded once, got {report:?}"
+        );
+    }
+}
+
+#[test]
 fn gemini_json_schema_round_trips() {
     let req = br#"{
         "model": "gemini-2.5-pro",

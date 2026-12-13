@@ -2174,6 +2174,15 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             "no slot",
         );
     }
+    // No name slot. The loss line is recorded whenever the name is set,
+    // including when no object schema is written.
+    if s.json_schema_name.is_some() {
+        report.record(
+            "sampling.json_schema_name",
+            LossAction::Drop,
+            "messages output_config.format has no name",
+        );
+    }
     if body.get("max_tokens").is_none() {
         body["max_tokens"] = json!(MESSAGES_DEFAULT_COMPLETION_TOKENS);
         report.record(
@@ -2220,13 +2229,6 @@ fn encode_output_config(s: &IrSampling, body: &mut Value, report: &mut LossRepor
                 LossAction::Preserve,
                 "messages output_config.format",
             );
-            if s.json_schema_name.is_some() {
-                report.record(
-                    "sampling.json_schema_name",
-                    LossAction::Drop,
-                    "messages output_config.format has no name",
-                );
-            }
         } else {
             report.record(
                 "sampling.json_schema",
