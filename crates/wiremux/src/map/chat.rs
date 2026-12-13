@@ -523,7 +523,11 @@ pub(super) fn encode(
         body["model"] = json!(ir.model);
     }
     if !tools.is_empty() {
-        body["tools"] = Value::Array(tools.iter().map(encode_tool).collect());
+        let mut encoded = Vec::with_capacity(tools.len());
+        for (index, tool) in tools.iter().enumerate() {
+            encoded.push(encode_tool(tool, index, report));
+        }
+        body["tools"] = Value::Array(encoded);
     }
     if !uses_max_completion_tokens(&ir.model) {
         super::reject_sampling_number(
@@ -791,16 +795,29 @@ fn encode_assistant(
     (msg, 1 + extra)
 }
 
+/// A following assistant text item is part of that same Chat message,
+/// and the tool result stays the next message.
 fn encode_standalone_function_calls(
     ir: &IrRequest,
     start: usize,
     report: &mut LossReport,
 ) -> (Value, usize) {
-    let (calls, consumed) = take_function_calls(ir, start, report);
+    let (calls, mut consumed) = take_function_calls(ir, start, report);
+    let mut content = Value::Null;
+    if let Some(IrItem::Assistant { parts, phase }) = ir.items.get(start + consumed) {
+        super::drop_assistant_phase(phase, &format!("items[{}].phase", start + consumed), report);
+        let encoded = encode_parts(parts, report);
+        let empty = encoded.as_str().is_some_and(|text| text.is_empty())
+            || encoded.as_array().is_some_and(|parts| parts.is_empty());
+        if !empty {
+            content = encoded;
+        }
+        consumed += 1;
+    }
     (
         json!({
             "role": "assistant",
-            "content": null,
+            "content": content,
             "tool_calls": calls,
         }),
         consumed,
@@ -1164,7 +1181,7 @@ fn chat_string_role(raw: &Value) -> bool {
     raw.get("role").is_some_and(Value::is_string)
 }
 
-fn encode_tool(tool: &PreparedTool) -> Value {
+fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Value {
     match tool {
         PreparedTool::Function {
             name,
@@ -1173,7 +1190,11 @@ fn encode_tool(tool: &PreparedTool) -> Value {
             strict,
         } => {
             let mut parameters = parameters.clone();
-            super::messages::normalize_object_schema_required(&mut parameters);
+            super::messages::normalize_object_schema_required(
+                &mut parameters,
+                &format!("tools[{index}].function.parameters"),
+                report,
+            );
             if *strict == Some(true) {
                 super::messages::strict_object_schema(&mut parameters);
             }
@@ -1497,7 +1518,11 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     {
         let mut schema = schema.clone();
         if s.json_schema_strict == Some(true) {
-            super::messages::normalize_object_schema_required(&mut schema);
+            super::messages::normalize_object_schema_required(
+                &mut schema,
+                "response_format.json_schema.schema",
+                report,
+            );
             super::messages::strict_object_schema(&mut schema);
         }
         let mut json_schema = json!({
