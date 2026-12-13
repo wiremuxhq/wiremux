@@ -469,10 +469,6 @@ fn decode_sampling(value: &Value, report: &mut LossReport) -> IrSampling {
             "json_schema requires object schema",
         );
     }
-    let json_schema_name = json_schema
-        .as_ref()
-        .is_some()
-        .then(|| "response".to_string());
     let json_object = gemini_json_object(cfg, json_schema.is_some());
     gemini_drop_speech_language(cfg, report);
     let top_logprobs = u32_field(cfg, "logprobs").or_else(|| u32_field(cfg, "top_logprobs"));
@@ -501,7 +497,7 @@ fn decode_sampling(value: &Value, report: &mut LossReport) -> IrSampling {
             .filter(|s| !s.trim().is_empty()),
         max_reasoning_tokens: None,
         json_schema,
-        json_schema_name,
+        json_schema_name: None,
         json_schema_description: None,
         json_schema_strict: None,
         json_object,
@@ -706,18 +702,25 @@ pub(crate) fn gemini_service_tier(tier: &str) -> Option<(String, Option<&'static
     }
 }
 
-/// Official `thinkingLevel` is `low` | `medium` | `high` | `minimal`.
-/// `xhigh` / `x-high` degrade to `high`. Other nonempty values emit lowercase.
-fn gemini_thinking_level(effort: &str) -> Option<(String, Option<&'static str>)> {
+/// Official `thinkingLevel` passes `low`, `medium`, `high`, `minimal`, and
+/// `xhigh` through in lowercase. `x-high` is the spelling alias of `xhigh`.
+/// Any other nonempty value is a loss line and is not written as `thinkingLevel`.
+enum GeminiThinkingLevel {
+    Emit(String),
+    Unmapped,
+}
+
+fn gemini_thinking_level(effort: &str) -> Option<GeminiThinkingLevel> {
     let trimmed = effort.trim();
     if trimmed.is_empty() {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    match lower.as_str() {
-        "xhigh" | "x-high" => Some(("high".into(), Some("xhigh maps to high"))),
-        _ => Some((lower, None)),
-    }
+    Some(match lower.as_str() {
+        "low" | "medium" | "high" | "minimal" | "xhigh" => GeminiThinkingLevel::Emit(lower),
+        "x-high" => GeminiThinkingLevel::Emit("xhigh".into()),
+        _ => GeminiThinkingLevel::Unmapped,
+    })
 }
 
 fn decode_tool_choice(value: &Value) -> IrToolChoice {
@@ -1618,7 +1621,19 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         .reasoning_effort
         .as_deref()
         .and_then(gemini_thinking_level);
-    if s.include_thoughts.is_some() || thinking_budget.is_some() || thinking_level.is_some() {
+    let emitted_level = match thinking_level {
+        Some(GeminiThinkingLevel::Emit(level)) => Some(level),
+        Some(GeminiThinkingLevel::Unmapped) => {
+            report.record(
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "unmapped effort",
+            );
+            None
+        }
+        None => None,
+    };
+    if s.include_thoughts.is_some() || thinking_budget.is_some() || emitted_level.is_some() {
         let mut tc = json!({});
         if let Some(include) = s.include_thoughts {
             tc["includeThoughts"] = json!(include);
@@ -1626,11 +1641,8 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         if let Some(budget) = thinking_budget {
             tc["thinkingBudget"] = json!(budget);
         }
-        if let Some((level, degrade)) = thinking_level {
+        if let Some(level) = emitted_level {
             tc["thinkingLevel"] = json!(level);
-            if let Some(detail) = degrade {
-                report.record("sampling.reasoning_effort", LossAction::Degrade, detail);
-            }
         }
         cfg["thinkingConfig"] = tc;
     }
@@ -1640,6 +1652,13 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             relax_gemini_schema(&mut schema, report, "sampling.json_schema");
             cfg["responseMimeType"] = json!("application/json");
             cfg["responseSchema"] = schema;
+            if s.json_schema_name.is_some() {
+                report.record(
+                    "sampling.json_schema_name",
+                    LossAction::Drop,
+                    "gemini responseSchema has no name",
+                );
+            }
         } else {
             report.record(
                 "sampling.json_schema",

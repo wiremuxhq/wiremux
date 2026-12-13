@@ -6063,21 +6063,66 @@ fn messages_encode_emits_thinking_from_include_thoughts_and_budget() {
 }
 
 #[test]
-fn messages_encode_effort_high_maps_to_thinking_budget() {
+fn messages_reasoning_effort_none_does_not_enable_thinking() {
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.reasoning_effort = Some("none".into());
+        s.temperature = Some(0.0);
+        s.max_tokens = Some(64);
+    }));
+    let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert!(
+        body.get("thinking").is_none(),
+        "none must not enable thinking, got {body}"
+    );
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&serde_json::json!(64)),
+        "none must not raise max_tokens, got {body}"
+    );
+    assert_eq!(
+        body.get("temperature").and_then(Value::as_f64),
+        Some(0.0),
+        "none must keep temperature 0, got {body}"
+    );
+}
+
+#[test]
+fn messages_reasoning_effort_is_not_both_budget_and_output_config() {
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.reasoning_effort = Some("high".into());
+    }));
+    let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let has_budget = body.pointer("/thinking/budget_tokens").is_some();
+    let has_effort = body.pointer("/output_config/effort").is_some();
+    assert!(
+        !(has_budget && has_effort),
+        "high must not be both a thinking budget and output_config.effort, got {body}"
+    );
+}
+
+#[test]
+fn messages_encode_effort_high_is_output_config_not_a_budget() {
     let ir = user_ir(IrSampling::patch(|s| {
         s.reasoning_effort = Some("high".into());
     }));
     let (bytes, report) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_eq!(
-        body.pointer("/thinking/type").and_then(Value::as_str),
-        Some("enabled"),
-        "effort must enable thinking, got {body}"
+    assert!(
+        body.get("thinking").is_none(),
+        "effort must not invent thinking, got {body}"
     );
     assert_eq!(
-        body.pointer("/thinking/budget_tokens"),
-        Some(&serde_json::json!(32768)),
-        "high effort default budget, got {body}"
+        body.pointer("/output_config/effort")
+            .and_then(Value::as_str),
+        Some("high"),
+        "high must stay output_config.effort, got {body}"
+    );
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&serde_json::json!(4096)),
+        "effort must not raise max_tokens, got {body}"
     );
     assert!(
         !loss_dropped(&report, "sampling.reasoning_effort"),
@@ -6524,7 +6569,7 @@ fn gemini_encode_thinking_level_is_lowercase() {
 }
 
 #[test]
-fn gemini_encode_xhigh_effort_degrades_to_high() {
+fn gemini_xhigh_thinking_level_stays_xhigh() {
     for effort in ["xhigh", "x-high", "XHIGH", "X-High"] {
         let ir = user_ir(IrSampling::patch(|s| {
             s.reasoning_effort = Some(effort.into());
@@ -6534,17 +6579,60 @@ fn gemini_encode_xhigh_effort_degrades_to_high() {
         assert_eq!(
             body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
                 .and_then(Value::as_str),
-            Some("high"),
-            "{effort} must map to thinkingLevel high, got {body}"
+            Some("xhigh"),
+            "{effort} must stay thinkingLevel xhigh, got {body}"
         );
         assert!(
-            loss_degraded(&report, "sampling.reasoning_effort"),
-            "{effort} must Degrade to high, got {report:?}"
+            !report
+                .events
+                .iter()
+                .any(|event| event.detail == "xhigh maps to high"),
+            "{effort} must not record xhigh maps to high, got {report:?}"
         );
         assert!(
             body.pointer("/generationConfig/thinkingConfig/thinkingBudget")
                 .is_none(),
             "{effort} must not invent thinkingBudget, got {body}"
+        );
+    }
+
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.reasoning_effort = Some("high".into());
+    }));
+    let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
+            .and_then(Value::as_str),
+        Some("high"),
+        "high must stay thinkingLevel high, got {body}"
+    );
+    assert!(
+        !loss_degraded(&report, "sampling.reasoning_effort"),
+        "high must not Degrade, got {report:?}"
+    );
+}
+
+#[test]
+fn gemini_unmapped_thinking_level_records_loss() {
+    for effort in ["none", "max"] {
+        let ir = user_ir(IrSampling::patch(|s| {
+            s.reasoning_effort = Some(effort.into());
+        }));
+        let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            report
+                .lossy()
+                .iter()
+                .any(|event| event.path == "sampling.reasoning_effort"),
+            "{effort} must be lossy, got {report:?}"
+        );
+        assert_ne!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
+                .and_then(Value::as_str),
+            Some(effort),
+            "{effort} must not be thinkingLevel, got {body}"
         );
     }
 }
@@ -8755,7 +8843,7 @@ fn dest_messages_output_config_effort_reaches_chat() {
 }
 
 #[test]
-fn dest_messages_output_config_format_reaches_chat() {
+fn dest_messages_output_config_format_leaves_name_unset() {
     let req = br#"{
         "model": "claude-sonnet-4",
         "max_tokens": 16,
@@ -8773,9 +8861,8 @@ fn dest_messages_output_config_format_reaches_chat() {
         Some(serde_json::json!({"type": "object", "properties": {"city": {"type": "string"}}}))
     );
     assert_eq!(
-        ir.sampling.json_schema_name.as_deref(),
-        Some("response"),
-        "dest Messages format has no name; default must be response"
+        ir.sampling.json_schema_name, None,
+        "Messages format has no name"
     );
     assert!(
         !loss_dropped(&decode_report, "sampling.json_schema"),
@@ -8783,21 +8870,13 @@ fn dest_messages_output_config_format_reaches_chat() {
     );
     let (bytes, report) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_eq!(
-        body.pointer("/response_format/type")
-            .and_then(Value::as_str),
-        Some("json_schema"),
-        "dest Messages output_config.format must reach Chat json_schema, got {body}"
-    );
-    assert_eq!(
-        body.pointer("/response_format/json_schema/schema/properties/city/type")
-            .and_then(Value::as_str),
-        Some("string"),
-        "dest Messages schema properties must reach Chat, got {body}"
+    assert!(
+        body.get("response_format").is_none(),
+        "Chat drops a schema that has no name, got {body}"
     );
     assert!(
-        !loss_dropped(&report, "sampling.json_schema"),
-        "dest Messages schema must not Drop on Chat encode, got {report:?}"
+        loss_dropped(&report, "sampling.json_schema"),
+        "Chat requires a schema name, got {report:?}"
     );
 }
 
@@ -10961,6 +11040,49 @@ fn messages_json_schema_reaches_output_config_format() {
 }
 
 #[test]
+fn gemini_json_schema_name_is_not_invented() {
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.json_schema = Some(serde_json::json!({
+            "type": "object",
+            "properties": {"a": {"type": "integer"}}
+        }));
+        s.json_schema_name = Some("Answer".into());
+        s.json_schema_strict = Some(true);
+    }));
+    let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+    assert!(
+        report
+            .lossy()
+            .iter()
+            .any(|event| event.path == "sampling.json_schema_name"),
+        "Gemini must drop json_schema_name, got {report:?}"
+    );
+    let (decoded, _) = decode(Wire::Gemini, &bytes).expect("decode");
+    assert_eq!(
+        decoded.sampling.json_schema_name, None,
+        "Gemini decode must not invent json_schema_name"
+    );
+}
+
+#[test]
+fn messages_json_schema_name_decodes_none() {
+    let ir = user_ir(IrSampling::patch(|s| {
+        s.json_schema = Some(serde_json::json!({
+            "type": "object",
+            "properties": {"a": {"type": "integer"}}
+        }));
+        s.json_schema_name = Some("Answer".into());
+        s.json_schema_strict = Some(true);
+    }));
+    let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let (decoded, _) = decode(Wire::Messages, &bytes).expect("decode");
+    assert_eq!(
+        decoded.sampling.json_schema_name, None,
+        "Messages decode must not invent json_schema_name"
+    );
+}
+
+#[test]
 fn gemini_json_schema_round_trips() {
     let req = br#"{
         "model": "gemini-2.5-pro",
@@ -10999,7 +11121,7 @@ fn gemini_json_schema_round_trips() {
 }
 
 #[test]
-fn dest_gemini_response_schema_reaches_chat_json_schema() {
+fn dest_gemini_response_schema_leaves_name_unset() {
     let req = br#"{
         "model": "gemini-2.5-flash",
         "contents": [{"role": "user", "parts": [{"text": "city"}]}],
@@ -11009,28 +11131,21 @@ fn dest_gemini_response_schema_reaches_chat_json_schema() {
         }
     }"#;
     let (ir, _) = decode(Wire::Gemini, req).expect("decode dest Gemini");
+    assert_eq!(ir.sampling.json_schema_name, None);
     let (bytes, report) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode Chat");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_eq!(
-        body.pointer("/response_format/type")
-            .and_then(Value::as_str),
-        Some("json_schema"),
-        "dest Gemini responseSchema must reach Chat json_schema, got {body}"
-    );
-    assert_eq!(
-        body.pointer("/response_format/json_schema/schema/properties/city/type")
-            .and_then(Value::as_str),
-        Some("string"),
-        "dest Gemini schema properties must reach Chat, got {body}"
+    assert!(
+        body.get("response_format").is_none(),
+        "Chat drops a Gemini schema that has no name, got {body}"
     );
     assert!(
-        !loss_dropped(&report, "sampling.json_schema"),
-        "dest Gemini schema must not Drop on Chat encode, got {report:?}"
+        loss_dropped(&report, "sampling.json_schema"),
+        "Chat requires a schema name, got {report:?}"
     );
 }
 
 #[test]
-fn dest_gemini_response_format_schema_reaches_chat() {
+fn dest_gemini_response_format_schema_leaves_name_unset() {
     let req = br#"{
         "model": "gemini-2.5-flash",
         "contents": [{"role": "user", "parts": [{"text": "city"}]}],
@@ -11044,23 +11159,16 @@ fn dest_gemini_response_format_schema_reaches_chat() {
         }
     }"#;
     let (ir, _) = decode(Wire::Gemini, req).expect("decode dest Gemini");
+    assert_eq!(ir.sampling.json_schema_name, None);
     let (bytes, report) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode Chat");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_eq!(
-        body.pointer("/response_format/type")
-            .and_then(Value::as_str),
-        Some("json_schema"),
-        "dest Gemini responseFormat.text.schema must reach Chat json_schema, got {body}"
-    );
-    assert_eq!(
-        body.pointer("/response_format/json_schema/schema/properties/city/type")
-            .and_then(Value::as_str),
-        Some("string"),
-        "dest Gemini responseFormat schema properties must reach Chat, got {body}"
+    assert!(
+        body.get("response_format").is_none(),
+        "Chat drops a Gemini responseFormat schema that has no name, got {body}"
     );
     assert!(
-        !loss_dropped(&report, "sampling.json_schema"),
-        "dest Gemini responseFormat schema must not Drop on Chat encode, got {report:?}"
+        loss_dropped(&report, "sampling.json_schema"),
+        "Chat requires a schema name, got {report:?}"
     );
 }
 
@@ -16475,7 +16583,66 @@ fn converse_encode_x_high_effort_degrades_to_xhigh() {
 }
 
 #[test]
-fn converse_none_tool_choice_omits_tool_config() {
+fn converse_named_tool_choice_without_tools_records_loss() {
+    for choice in [
+        IrToolChoice::Named("ping".into()),
+        IrToolChoice::Required,
+        IrToolChoice::None,
+    ] {
+        let ir = user_ir(IrSampling::patch(|s| {
+            s.tool_choice = choice.clone();
+        }));
+        let (bytes, report) = encode(Wire::Converse, &ir, &converse_profile()).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            body.get("toolConfig").is_none(),
+            "{choice:?} must not invent toolConfig, got {body}"
+        );
+        assert!(
+            report
+                .lossy()
+                .iter()
+                .any(|event| event.path == "sampling.tool_choice"),
+            "{choice:?} must record sampling.tool_choice, got {report:?}"
+        );
+    }
+}
+
+#[test]
+fn converse_tool_choice_none_keeps_tool_specs() {
+    let ir = IrRequest::new(
+        "amazon.nova-lite-v1:0",
+        vec![IrItem::User {
+            parts: vec![IrPart::Text("hi".into())],
+        }],
+    )
+    .with_tools(vec![IrTool::Function {
+        name: "ping".into(),
+        description: "d".into(),
+        parameters: serde_json::json!({"type": "object", "properties": {}}),
+        strict: None,
+    }])
+    .with_sampling(IrSampling::patch(|s| {
+        s.tool_choice = IrToolChoice::None;
+    }));
+    let (bytes, report) = encode(Wire::Converse, &ir, &converse_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/toolConfig/tools/0/toolSpec/name")
+            .and_then(Value::as_str),
+        Some("ping"),
+        "None must keep the tool spec, got {body}"
+    );
+    assert!(
+        report.lossy().iter().any(|event| {
+            event.path == "sampling.tool_choice" && event.detail.contains("no none slot")
+        }),
+        "None must still record no none slot, got {report:?}"
+    );
+}
+
+#[test]
+fn converse_none_tool_choice_keeps_specs_without_a_choice() {
     let ir = IrRequest::new(
         "amazon.nova-lite-v1:0",
         vec![IrItem::User {
@@ -16494,9 +16661,11 @@ fn converse_none_tool_choice_omits_tool_config() {
     }));
     let (bytes, report) = encode(Wire::Converse, &ir, &converse_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert!(
-        body.get("toolConfig").is_none(),
-        "None must omit toolConfig; Bedrock has no none slot, got {body}"
+    assert_eq!(
+        body.pointer("/toolConfig/tools/0/toolSpec/name")
+            .and_then(Value::as_str),
+        Some("lookup"),
+        "None must keep the tool spec, got {body}"
     );
     assert!(
         body.pointer("/toolConfig/toolChoice/auto").is_none(),

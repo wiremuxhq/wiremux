@@ -1012,7 +1012,8 @@ fn thinking_forces_tool_choice_auto_and_drops_temperature() {
         }],
     )
     .with_sampling(IrSampling::patch(|sampling| {
-        sampling.reasoning_effort = Some("high".into());
+        sampling.include_thoughts = Some(true);
+        sampling.max_reasoning_tokens = Some(2048);
         sampling.temperature = Some(0.2);
         sampling.tool_choice = IrToolChoice::Required;
     }));

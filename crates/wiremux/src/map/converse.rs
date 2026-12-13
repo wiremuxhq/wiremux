@@ -716,21 +716,20 @@ pub(super) fn encode(
         if none {
             report.record("sampling.tool_choice", LossAction::Degrade, "no none slot");
         }
-        // Bedrock rejects toolUse or toolResult history when toolConfig is
-        // missing. A turn with no tool blocks can still omit the tools.
-        if !none || history_needs_tool_config(&ir.items) {
-            let mut tools = Vec::new();
-            for (index, tool) in prepared.iter().enumerate() {
-                if let Some(encoded) = encode_tool(tool, index, report) {
-                    tools.push(encoded);
-                }
-            }
-            if !tools.is_empty() {
-                let mut cfg = json!({ "tools": tools });
-                encode_tool_choice(&ir.sampling.tool_choice, &mut cfg);
-                body["toolConfig"] = cfg;
+        // A None choice records the missing slot and still writes the tool specs.
+        let mut tools = Vec::new();
+        for (index, tool) in prepared.iter().enumerate() {
+            if let Some(encoded) = encode_tool(tool, index, report) {
+                tools.push(encoded);
             }
         }
+        if !tools.is_empty() {
+            let mut cfg = json!({ "tools": tools });
+            encode_tool_choice(&ir.sampling.tool_choice, &mut cfg);
+            body["toolConfig"] = cfg;
+        }
+    } else if !matches!(ir.sampling.tool_choice, IrToolChoice::Auto) {
+        report.record("sampling.tool_choice", LossAction::Drop, "no tools");
     }
     Ok(body)
 }
@@ -1787,17 +1786,6 @@ fn converse_effort(effort: &str) -> Option<(String, Option<&'static str>)> {
         "x-high" => Some(("xhigh".into(), Some("x-high maps to xhigh"))),
         _ => None,
     }
-}
-
-fn history_needs_tool_config(items: &[IrItem]) -> bool {
-    items.iter().any(|item| {
-        matches!(
-            item,
-            IrItem::FunctionCall { .. }
-                | IrItem::FunctionOutput { .. }
-                | IrItem::CustomToolCall { .. }
-        )
-    })
 }
 
 fn encode_tool_choice(choice: &IrToolChoice, cfg: &mut Value) {

@@ -480,7 +480,7 @@ fn decode_output_config_schema(value: &Value) -> (Option<Value>, Option<String>)
         return (None, None);
     }
     match format.get("schema").filter(|v| v.is_object()).cloned() {
-        Some(schema) => (Some(schema), Some("response".into())),
+        Some(schema) => (Some(schema), None),
         None => (None, None),
     }
 }
@@ -2244,6 +2244,10 @@ fn encode_output_config(s: &IrSampling, body: &mut Value, report: &mut LossRepor
 const MESSAGES_DEFAULT_COMPLETION_TOKENS: u32 = 4096;
 const MESSAGES_DEFAULT_THINKING_BUDGET: u32 = 10240;
 
+/// Messages `thinking`.
+///
+/// `none` does not enable a budget. An effort string is not sent as both
+/// `budget_tokens` and `output_config.effort`.
 fn encode_thinking(s: &IrSampling, body: &mut Value, report: &mut LossReport) {
     if let Some(native) = s.messages_thinking.as_ref().filter(|thinking| {
         thinking
@@ -2344,7 +2348,6 @@ fn encode_thinking(s: &IrSampling, body: &mut Value, report: &mut LossReport) {
     }
 
     let want_enable = s.include_thoughts == Some(true)
-        || effort.is_some()
         || s.max_reasoning_tokens.is_some()
         || s.thinking_budget.is_some();
     if !want_enable {
@@ -2354,11 +2357,7 @@ fn encode_thinking(s: &IrSampling, body: &mut Value, report: &mut LossReport) {
     let budget = s
         .max_reasoning_tokens
         .or(s.thinking_budget)
-        .unwrap_or_else(|| {
-            effort
-                .map(messages_effort_budget)
-                .unwrap_or(MESSAGES_DEFAULT_THINKING_BUDGET)
-        });
+        .unwrap_or(MESSAGES_DEFAULT_THINKING_BUDGET);
     body["thinking"] = json!({
         "type": "enabled",
         "budget_tokens": budget,
@@ -2394,7 +2393,7 @@ fn encode_thinking(s: &IrSampling, body: &mut Value, report: &mut LossReport) {
         report.record(
             "sampling.reasoning_effort",
             LossAction::Preserve,
-            "messages thinking",
+            "messages output_config.effort",
         );
     }
 
@@ -2591,15 +2590,6 @@ fn put_back_forced_tool_choice(choice: &IrToolChoice, value: &mut Value) -> bool
             true
         }
         IrToolChoice::Auto | IrToolChoice::None => false,
-    }
-}
-
-fn messages_effort_budget(effort: &str) -> u32 {
-    match effort.trim().to_ascii_lowercase().as_str() {
-        "low" => 4096,
-        "high" => 32768,
-        "xhigh" | "x-high" => 65536,
-        _ => MESSAGES_DEFAULT_THINKING_BUDGET,
     }
 }
 

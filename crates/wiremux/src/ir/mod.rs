@@ -98,10 +98,9 @@ pub struct IrSampling {
     /// and writes `budget_tokens` into `max_reasoning_tokens`.
     pub thinking_budget: Option<u32>,
     /// Dialect effort string (`low`, `high`, `xhigh`). Not a host enum.
-    /// Gemini encode emits `thinkingConfig.thinkingLevel` (lowercase;
-    /// `xhigh` / `x-high` degrade to `high`). Converse encode emits
-    /// `outputConfig.effort` (`low`/`medium`/`high`/`xhigh`/`max`;
-    /// `x-high` degrades to `xhigh`).
+    /// Gemini encode emits `thinkingConfig.thinkingLevel` and does not
+    /// rewrite `xhigh`. Converse encode emits `outputConfig.effort`
+    /// (`low`/`medium`/`high`/`xhigh`/`max`; `x-high` degrades to `xhigh`).
     pub reasoning_effort: Option<String>,
     /// Host cap on reasoning tokens.
     ///
@@ -115,6 +114,8 @@ pub struct IrSampling {
     pub json_schema: Option<serde_json::Value>,
     /// Optional schema name (Responses `text.format.name` / Chat json_schema.name /
     /// Converse `outputConfig.textFormat.structure.jsonSchema.name`).
+    /// Gemini and Messages have no name slot. Encode records a drop, and
+    /// decode leaves the name unset.
     pub json_schema_name: Option<String>,
     /// Chat `response_format.json_schema.description`, Responses
     /// `text.format.description`, and Converse
@@ -306,6 +307,8 @@ impl IrSampling {
     }
 }
 
+/// A Converse `Named`, `Required`, or `None` choice with an empty tool
+/// list is a loss line.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum IrToolChoice {
