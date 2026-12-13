@@ -162,6 +162,12 @@ fn gemini_thinking_config_follows_host_visibility_and_budget() {
         capped.pointer("/generationConfig/thinkingConfig/thinkingBudget"),
         Some(&json!(15000))
     );
+    assert!(
+        capped
+            .pointer("/generationConfig/thinkingConfig/thinkingLevel")
+            .is_none(),
+        "gemini-2.5 accepts a budget and rejects a level, got {capped}"
+    );
 }
 
 #[test]

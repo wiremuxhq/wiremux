@@ -93,22 +93,29 @@ pub struct IrSampling {
     /// Responses `reasoning.summary` (`auto` when true). Chat Completions drops.
     pub include_thoughts: Option<bool>,
     /// Gemini `thinkingConfig.thinkingBudget` (decode and encode).
+    /// Gemini omits this when it also writes `thinkingLevel`. Gemini 2.x
+    /// is the exception: it keeps the budget and omits the level. A budget
+    /// with no level is still written, including on Gemini 3 and 4.
     /// Messages encode emits this as `thinking.budget_tokens` when
     /// `max_reasoning_tokens` is unset. Messages decode leaves this `None`
     /// and writes `budget_tokens` into `max_reasoning_tokens`.
     pub thinking_budget: Option<u32>,
     /// Dialect effort string (`low`, `high`, `xhigh`). Not a host enum.
     /// Gemini encode emits `thinkingConfig.thinkingLevel` and does not
-    /// rewrite `xhigh`. Converse encode emits `outputConfig.effort`
-    /// (`low`/`medium`/`high`/`xhigh`/`max`; `x-high` degrades to `xhigh`).
+    /// rewrite `xhigh`. That level omits `thinkingBudget`, except on
+    /// Gemini 2.x, which accepts a budget and not a level. Converse encode
+    /// emits `outputConfig.effort` (`low`/`medium`/`high`/`xhigh`/`max`;
+    /// `x-high` degrades to `xhigh`).
     pub reasoning_effort: Option<String>,
     /// Host cap on reasoning tokens.
     ///
     /// Messages decode writes `thinking.budget_tokens` here
     /// (`thinking_budget` stays `None`). Messages encode emits this as
     /// `thinking.budget_tokens`. Gemini encode emits it as
-    /// `thinkingConfig.thinkingBudget` when `thinking_budget` is unset.
-    /// Chat Completions and Responses have no emit slot.
+    /// `thinkingConfig.thinkingBudget` when `thinking_budget` is unset
+    /// and no `thinkingLevel` is written. Gemini 2.x still uses it as
+    /// the budget when a level is also set. Chat Completions and
+    /// Responses have no emit slot.
     pub max_reasoning_tokens: Option<u32>,
     /// JSON schema for structured output when the dialect has a slot.
     pub json_schema: Option<serde_json::Value>,

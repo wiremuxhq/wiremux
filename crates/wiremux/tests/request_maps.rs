@@ -6486,42 +6486,408 @@ fn messages_thinking_round_trips() {
     assert_eq!(body.get("max_tokens"), Some(&serde_json::json!(8192)));
 }
 
-#[test]
-fn gemini_thinking_config_survives_reasoning_sampling_fields() {
-    let ir = user_ir(IrSampling::patch(|s| {
-        s.include_thoughts = Some(true);
-        s.thinking_budget = Some(24576);
-        s.reasoning_effort = Some("high".into());
-        s.max_reasoning_tokens = Some(1024);
-    }));
+const THINKING_PAIR: &str = "thinking_budget and thinking_level are not supported together";
+const THINKING_BUDGET_ONLY: &str = "model accepts thinkingBudget, not thinkingLevel";
+
+fn encode_gemini(model: &str, sampling: IrSampling) -> (Value, LossReport) {
+    let ir = IrRequest::new(
+        model,
+        vec![IrItem::User {
+            parts: vec![IrPart::Text("hi".into())],
+        }],
+    )
+    .with_sampling(sampling);
     let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
-    let body: Value = serde_json::from_slice(&bytes).expect("json");
-    let tc = body
-        .pointer("/generationConfig/thinkingConfig")
-        .expect("thinkingConfig should be nested under generationConfig");
-    assert_eq!(tc.get("includeThoughts"), Some(&Value::Bool(true)));
-    assert_eq!(tc.get("thinkingBudget"), Some(&serde_json::json!(24576)));
-    assert_eq!(
-        tc.get("thinkingLevel").and_then(Value::as_str),
-        Some("high"),
-        "Gemini effort must emit thinkingLevel, got {body}"
+    let body = serde_json::from_slice(&bytes).expect("json");
+    (body, report)
+}
+
+fn thinking_config_of(body: &Value) -> Option<&Value> {
+    body.pointer("/generationConfig/thinkingConfig")
+}
+
+fn assert_thinking_keys_exclusive(body: &Value, model: &str) {
+    let tc = thinking_config_of(body);
+    let budget = tc.and_then(|cfg| cfg.get("thinkingBudget")).is_some();
+    let level = tc.and_then(|cfg| cfg.get("thinkingLevel")).is_some();
+    assert!(
+        !(budget && level),
+        "{model} wrote thinkingBudget and thinkingLevel together: {body}"
     );
     assert!(
         body.get("thinkingConfig").is_none(),
-        "must not emit top-level thinkingConfig: {body}"
+        "{model} must not emit top-level thinkingConfig: {body}"
     );
-    assert!(
-        !loss_dropped(&report, "sampling.reasoning_effort"),
-        "Gemini effort has thinkingLevel, got {report:?}"
-    );
-    assert!(
-        report.events.iter().any(|event| {
-            event.path == "sampling.max_reasoning_tokens"
-                && event.action == LossAction::Drop
-                && event.detail.contains("sibling")
-                && !event.detail.contains("no slot")
+}
+
+fn loss_detail<'a>(report: &'a LossReport, path: &str) -> Vec<&'a str> {
+    report
+        .events
+        .iter()
+        .filter(|event| event.path == path && event.action == LossAction::Drop)
+        .map(|event| event.detail.as_str())
+        .collect()
+}
+
+#[test]
+fn gemini_thinking_config_never_sets_budget_and_level() {
+    let both = IrSampling::patch(|s| {
+        s.include_thoughts = Some(true);
+        s.thinking_budget = Some(32768);
+        s.reasoning_effort = Some("xhigh".into());
+        s.max_reasoning_tokens = Some(1024);
+    });
+    for model in [
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash",
+        "gemini-2.5-flash-preview-09-2025",
+        "models/gemini-2.5-flash-lite",
+        "publishers/google/models/gemini-2.5-pro",
+        "gemini-3-pro",
+        "gemini-3-flash-preview",
+        "gemini-3.1-pro",
+        "models/gemini-3-pro",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "models/gemini-4-argon",
+        "gemini-20-flash",
+        "gpt-4",
+        "",
+    ] {
+        let (body, _) = encode_gemini(model, both.clone());
+        assert_thinking_keys_exclusive(&body, model);
+    }
+}
+
+#[test]
+fn gemini_3_pro_omits_thinking_budget_when_level_is_set() {
+    let (body, report) = encode_gemini(
+        "gemini-3-pro",
+        IrSampling::patch(|s| {
+            s.include_thoughts = Some(true);
+            s.thinking_budget = Some(32768);
+            s.reasoning_effort = Some("xhigh".into());
         }),
-        "thinking_budget sibling win must not say no slot, got {report:?}"
+    );
+    let tc = thinking_config_of(&body).expect("thinkingConfig");
+    assert_eq!(tc["includeThoughts"], true);
+    assert_eq!(tc["thinkingLevel"], "xhigh");
+    assert!(tc.get("thinkingBudget").is_none(), "{body}");
+    assert_eq!(
+        loss_detail(&report, "sampling.thinking_budget"),
+        vec![THINKING_PAIR]
+    );
+    assert!(
+        loss_detail(&report, "sampling.reasoning_effort").is_empty(),
+        "{report:?}"
+    );
+    assert_eq!(
+        report
+            .events
+            .iter()
+            .filter(|event| event.action == LossAction::Drop)
+            .count(),
+        1,
+        "the omitted budget is one loss line, got {report:?}"
+    );
+}
+
+#[test]
+fn gemini_level_omits_both_budget_sources() {
+    let (body, report) = encode_gemini(
+        "gpt-4",
+        IrSampling::patch(|s| {
+            s.include_thoughts = Some(true);
+            s.thinking_budget = Some(24576);
+            s.reasoning_effort = Some("high".into());
+            s.max_reasoning_tokens = Some(1024);
+        }),
+    );
+    let tc = thinking_config_of(&body).expect("thinkingConfig");
+    assert_eq!(tc.get("includeThoughts"), Some(&Value::Bool(true)));
+    assert_eq!(
+        tc.get("thinkingLevel").and_then(Value::as_str),
+        Some("high")
+    );
+    assert!(tc.get("thinkingBudget").is_none(), "{body}");
+    assert_eq!(
+        loss_detail(&report, "sampling.thinking_budget"),
+        vec![THINKING_PAIR]
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.max_reasoning_tokens"),
+        vec![THINKING_PAIR]
+    );
+    assert!(
+        !report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("sibling") || event.detail.contains("no slot")),
+        "an omitted budget is not a sibling win, got {report:?}"
+    );
+}
+
+#[test]
+fn gemini_2_5_keeps_budget_and_omits_level() {
+    for model in [
+        "gemini-2.5-flash",
+        "Gemini-2.5-Pro",
+        "models/gemini-2.5-flash-lite",
+        "publishers/google/models/gemini-2.0-flash",
+    ] {
+        let (body, report) = encode_gemini(
+            model,
+            IrSampling::patch(|s| {
+                s.include_thoughts = Some(true);
+                s.thinking_budget = Some(24576);
+                s.reasoning_effort = Some("low".into());
+            }),
+        );
+        let tc = thinking_config_of(&body).expect("thinkingConfig");
+        assert_eq!(tc["includeThoughts"], true, "{model}");
+        assert_eq!(tc["thinkingBudget"], 24576, "{model} {body}");
+        assert!(tc.get("thinkingLevel").is_none(), "{model} {body}");
+        assert_eq!(
+            loss_detail(&report, "sampling.reasoning_effort"),
+            vec![THINKING_BUDGET_ONLY],
+            "{model} {report:?}"
+        );
+        assert!(
+            loss_detail(&report, "sampling.thinking_budget").is_empty(),
+            "{model} {report:?}"
+        );
+    }
+}
+
+#[test]
+fn gemini_2_5_effort_alone_does_not_write_thinking_level() {
+    let (body, report) = encode_gemini(
+        "gemini-2.5-flash",
+        IrSampling::patch(|s| {
+            s.reasoning_effort = Some("x-high".into());
+        }),
+    );
+    assert!(thinking_config_of(&body).is_none(), "{body}");
+    assert_eq!(
+        loss_detail(&report, "sampling.reasoning_effort"),
+        vec![THINKING_BUDGET_ONLY]
+    );
+    assert!(
+        !body.to_string().contains("thinkingBudget"),
+        "effort must not invent a budget, got {body}"
+    );
+}
+
+#[test]
+fn gemini_4_budget_alone_stays() {
+    let (body, report) = encode_gemini(
+        "gemini-4-hydrogen",
+        IrSampling::patch(|s| {
+            s.thinking_budget = Some(1024);
+        }),
+    );
+    assert_eq!(
+        thinking_config_of(&body).and_then(|cfg| cfg.get("thinkingBudget")),
+        Some(&serde_json::json!(1024)),
+        "{body}"
+    );
+    assert!(
+        thinking_config_of(&body)
+            .and_then(|cfg| cfg.get("thinkingLevel"))
+            .is_none(),
+        "{body}"
+    );
+    assert!(
+        loss_detail(&report, "sampling.thinking_budget").is_empty(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn gemini_3_max_reasoning_tokens_yield_to_level() {
+    let (body, report) = encode_gemini(
+        "gemini-3-pro",
+        IrSampling::patch(|s| {
+            s.reasoning_effort = Some("high".into());
+            s.max_reasoning_tokens = Some(15000);
+        }),
+    );
+    assert_eq!(
+        thinking_config_of(&body).and_then(|cfg| cfg.get("thinkingLevel")),
+        Some(&serde_json::json!("high")),
+        "{body}"
+    );
+    assert!(
+        thinking_config_of(&body)
+            .and_then(|cfg| cfg.get("thinkingBudget"))
+            .is_none(),
+        "{body}"
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.max_reasoning_tokens"),
+        vec![THINKING_PAIR]
+    );
+    assert!(
+        loss_detail(&report, "sampling.thinking_budget").is_empty(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn gemini_2_5_uses_max_reasoning_tokens_as_budget() {
+    let (body, report) = encode_gemini(
+        "gemini-2.5-flash",
+        IrSampling::patch(|s| {
+            s.include_thoughts = Some(true);
+            s.reasoning_effort = Some("low".into());
+            s.max_reasoning_tokens = Some(15000);
+        }),
+    );
+    assert_eq!(
+        thinking_config_of(&body).and_then(|cfg| cfg.get("thinkingBudget")),
+        Some(&serde_json::json!(15000)),
+        "{body}"
+    );
+    assert!(
+        thinking_config_of(&body)
+            .and_then(|cfg| cfg.get("thinkingLevel"))
+            .is_none(),
+        "{body}"
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.reasoning_effort"),
+        vec![THINKING_BUDGET_ONLY]
+    );
+    assert!(
+        loss_detail(&report, "sampling.max_reasoning_tokens").is_empty(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn gemini_thinking_budget_still_wins_over_max_reasoning_tokens() {
+    let (body, report) = encode_gemini(
+        "gemini-2.5-flash",
+        IrSampling::patch(|s| {
+            s.thinking_budget = Some(24576);
+            s.max_reasoning_tokens = Some(1024);
+        }),
+    );
+    assert_eq!(
+        thinking_config_of(&body).and_then(|cfg| cfg.get("thinkingBudget")),
+        Some(&serde_json::json!(24576)),
+        "{body}"
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.max_reasoning_tokens"),
+        vec!["thinking_budget sibling won"]
+    );
+}
+
+#[test]
+fn gemini_unmapped_effort_with_budget_does_not_drop_the_budget() {
+    let (body, report) = encode_gemini(
+        "gemini-3-pro",
+        IrSampling::patch(|s| {
+            s.thinking_budget = Some(128);
+            s.reasoning_effort = Some("none".into());
+        }),
+    );
+    assert_eq!(
+        thinking_config_of(&body).and_then(|cfg| cfg.get("thinkingBudget")),
+        Some(&serde_json::json!(128)),
+        "{body}"
+    );
+    assert!(
+        thinking_config_of(&body)
+            .and_then(|cfg| cfg.get("thinkingLevel"))
+            .is_none(),
+        "{body}"
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.reasoning_effort"),
+        vec!["unmapped effort"]
+    );
+}
+
+#[test]
+fn gemini_later_generation_is_not_treated_as_gemini_2() {
+    let (body, report) = encode_gemini(
+        "gemini-20-flash",
+        IrSampling::patch(|s| {
+            s.thinking_budget = Some(64);
+            s.reasoning_effort = Some("low".into());
+        }),
+    );
+    assert_eq!(
+        thinking_config_of(&body).and_then(|cfg| cfg.get("thinkingLevel")),
+        Some(&serde_json::json!("low")),
+        "{body}"
+    );
+    assert!(
+        thinking_config_of(&body)
+            .and_then(|cfg| cfg.get("thinkingBudget"))
+            .is_none(),
+        "{body}"
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.thinking_budget"),
+        vec![THINKING_PAIR]
+    );
+}
+
+#[test]
+fn gemini_round_trip_drops_the_rejected_thinking_pair() {
+    let level_model = br#"{
+        "model": "gemini-3-pro",
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": {
+            "thinkingConfig": {
+                "includeThoughts": true,
+                "thinkingBudget": 32768,
+                "thinkingLevel": "xhigh"
+            }
+        }
+    }"#;
+    let (ir, _) = decode(Wire::Gemini, level_model).expect("decode");
+    let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_thinking_keys_exclusive(&body, "gemini-3-pro");
+    assert_eq!(
+        thinking_config_of(&body).and_then(|cfg| cfg.get("thinkingLevel")),
+        Some(&serde_json::json!("xhigh")),
+        "{body}"
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.thinking_budget"),
+        vec![THINKING_PAIR]
+    );
+
+    let budget_model = br#"{
+        "model": "publishers/google/models/gemini-2.5-flash",
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": {
+            "thinkingConfig": {
+                "thinking_budget": 24576,
+                "thinking_level": "high"
+            }
+        }
+    }"#;
+    let (ir, _) = decode(Wire::Gemini, budget_model).expect("decode");
+    assert_eq!(ir.sampling.thinking_budget, Some(24576));
+    assert_eq!(ir.sampling.reasoning_effort.as_deref(), Some("high"));
+    let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_thinking_keys_exclusive(&body, "gemini-2.5-flash");
+    assert_eq!(
+        thinking_config_of(&body).and_then(|cfg| cfg.get("thinkingBudget")),
+        Some(&serde_json::json!(24576)),
+        "{body}"
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.reasoning_effort"),
+        vec![THINKING_BUDGET_ONLY]
     );
 }
 
