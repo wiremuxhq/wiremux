@@ -710,6 +710,14 @@ enum GeminiThinkingLevel {
     Unmapped,
 }
 
+/// Google rejects a `thinkingConfig` that sets both keys. The loss line
+/// uses the error text so a host can match it.
+const THINKING_BUDGET_AND_LEVEL: &str =
+    "thinking_budget and thinking_level are not supported together";
+
+/// Gemini 2.x has no `thinkingLevel` slot.
+const THINKING_BUDGET_ONLY_MODEL: &str = "model accepts thinkingBudget, not thinkingLevel";
+
 fn gemini_thinking_level(effort: &str) -> Option<GeminiThinkingLevel> {
     let trimmed = effort.trim();
     if trimmed.is_empty() {
@@ -721,6 +729,28 @@ fn gemini_thinking_level(effort: &str) -> Option<GeminiThinkingLevel> {
         "x-high" => GeminiThinkingLevel::Emit("xhigh".into()),
         _ => GeminiThinkingLevel::Unmapped,
     })
+}
+
+fn gemini_model_leaf(model: &str) -> &str {
+    let leaf = super::openai_model_leaf(model).trim();
+    leaf.split(':').next().unwrap_or(leaf)
+}
+
+/// Gemini 2.x accepts `thinkingBudget` and rejects `thinkingLevel`.
+/// Gemini 3 and later accept a level. A budget sent alone on those
+/// models is deprecated, not a hard error, so it stays.
+fn gemini_thinking_budget_only(model: &str) -> bool {
+    let id = gemini_model_leaf(model).to_ascii_lowercase();
+    let Some(rest) = id.strip_prefix("gemini-") else {
+        return false;
+    };
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return false;
+    }
+    let after = &rest[digits.len()..];
+    let generation = after.is_empty() || after.starts_with('-') || after.starts_with('.');
+    generation && digits == "2"
 }
 
 fn decode_tool_choice(value: &Value) -> IrToolChoice {
@@ -1625,36 +1655,7 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             "gemini generationConfig.logprobs",
         );
     }
-    let thinking_budget = s.thinking_budget.or(s.max_reasoning_tokens);
-    let thinking_level = s
-        .reasoning_effort
-        .as_deref()
-        .and_then(gemini_thinking_level);
-    let emitted_level = match thinking_level {
-        Some(GeminiThinkingLevel::Emit(level)) => Some(level),
-        Some(GeminiThinkingLevel::Unmapped) => {
-            report.record(
-                "sampling.reasoning_effort",
-                LossAction::Drop,
-                "unmapped effort",
-            );
-            None
-        }
-        None => None,
-    };
-    if s.include_thoughts.is_some() || thinking_budget.is_some() || emitted_level.is_some() {
-        let mut tc = json!({});
-        if let Some(include) = s.include_thoughts {
-            tc["includeThoughts"] = json!(include);
-        }
-        if let Some(budget) = thinking_budget {
-            tc["thinkingBudget"] = json!(budget);
-        }
-        if let Some(level) = emitted_level {
-            tc["thinkingLevel"] = json!(level);
-        }
-        cfg["thinkingConfig"] = tc;
-    }
+    push_thinking_config(&ir.model, s, &mut cfg, report);
     if let Some(schema) = &s.json_schema {
         if schema.is_object() {
             let mut schema = schema.clone();
@@ -1807,15 +1808,6 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         // Streaming is the :streamGenerateContent URL, not a JSON field.
         report.record("sampling.stream", LossAction::Drop, "no slot");
     }
-    let used_max_as_budget = s.thinking_budget.is_none() && s.max_reasoning_tokens.is_some();
-    if s.max_reasoning_tokens.is_some() && !used_max_as_budget {
-        let detail = if s.thinking_budget.is_some() {
-            "thinking_budget sibling won"
-        } else {
-            "no slot"
-        };
-        report.record("sampling.max_reasoning_tokens", LossAction::Drop, detail);
-    }
     encode_tool_choice(&s.tool_choice, body);
     if s.parallel_tool_calls.is_some() {
         report.record("sampling.parallel_tool_calls", LossAction::Drop, "no slot");
@@ -1823,6 +1815,92 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     if !s.include.is_empty() {
         report.record("sampling.include", LossAction::Drop, "no slot");
     }
+}
+
+/// Google returns 400 when `thinkingBudget` and `thinkingLevel` are both
+/// set. Gemini 2.x keeps the budget. Every other model keeps the level.
+/// `includeThoughts` is independent and stays either way. A budget with
+/// no level is still written.
+fn push_thinking_config(model: &str, s: &IrSampling, cfg: &mut Value, report: &mut LossReport) {
+    let budget_value = s.thinking_budget.or(s.max_reasoning_tokens);
+    let parsed_level = s
+        .reasoning_effort
+        .as_deref()
+        .and_then(gemini_thinking_level);
+    let mut emitted_level = match parsed_level {
+        Some(GeminiThinkingLevel::Emit(level)) => Some(level),
+        Some(GeminiThinkingLevel::Unmapped) => {
+            report.record(
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "unmapped effort",
+            );
+            None
+        }
+        None => None,
+    };
+    let mut emit_budget = budget_value;
+    let mut dropped_max_for_level = false;
+    if emit_budget.is_some() && emitted_level.is_some() {
+        if gemini_thinking_budget_only(model) {
+            emitted_level = None;
+            report.record(
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                THINKING_BUDGET_ONLY_MODEL,
+            );
+        } else {
+            emit_budget = None;
+            if s.thinking_budget.is_some() {
+                report.record(
+                    "sampling.thinking_budget",
+                    LossAction::Drop,
+                    THINKING_BUDGET_AND_LEVEL,
+                );
+            }
+            if s.max_reasoning_tokens.is_some() {
+                report.record(
+                    "sampling.max_reasoning_tokens",
+                    LossAction::Drop,
+                    THINKING_BUDGET_AND_LEVEL,
+                );
+                dropped_max_for_level = true;
+            }
+        }
+    } else if gemini_thinking_budget_only(model) && emitted_level.is_some() {
+        emitted_level = None;
+        report.record(
+            "sampling.reasoning_effort",
+            LossAction::Drop,
+            THINKING_BUDGET_ONLY_MODEL,
+        );
+    }
+    if s.include_thoughts.is_some() || emit_budget.is_some() || emitted_level.is_some() {
+        let mut tc = json!({});
+        if let Some(include) = s.include_thoughts {
+            tc["includeThoughts"] = json!(include);
+        }
+        if let Some(budget) = emit_budget {
+            tc["thinkingBudget"] = json!(budget);
+        }
+        if let Some(level) = emitted_level {
+            tc["thinkingLevel"] = json!(level);
+        }
+        cfg["thinkingConfig"] = tc;
+    }
+    let wrote_budget = emit_budget.is_some();
+    if dropped_max_for_level || s.max_reasoning_tokens.is_none() {
+        return;
+    }
+    if wrote_budget && s.thinking_budget.is_none() {
+        return;
+    }
+    let detail = if s.thinking_budget.is_some() && wrote_budget {
+        "thinking_budget sibling won"
+    } else {
+        "no slot"
+    };
+    report.record("sampling.max_reasoning_tokens", LossAction::Drop, detail);
 }
 
 /// Gemini rejects function declarations beside a built-in tool unless this
