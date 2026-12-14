@@ -6062,6 +6062,186 @@ fn messages_encode_emits_thinking_from_include_thoughts_and_budget() {
     );
 }
 
+fn encode_messages_model(model: &str, sampling: IrSampling) -> (Value, LossReport) {
+    let ir = IrRequest::new(
+        model,
+        vec![IrItem::User {
+            parts: vec![IrPart::Text("hi".into())],
+        }],
+    )
+    .with_sampling(sampling);
+    let (bytes, report) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let body = serde_json::from_slice(&bytes).expect("json");
+    (body, report)
+}
+
+#[test]
+fn messages_encode_emits_thinking_adaptive_when_opus_4_8_rejects_budget() {
+    let (body, report) = encode_messages_model(
+        "claude-opus-4-8",
+        IrSampling::patch(|s| {
+            s.include_thoughts = Some(true);
+            s.max_reasoning_tokens = Some(2048);
+            s.reasoning_effort = Some("high".into());
+        }),
+    );
+    assert_eq!(
+        body.get("thinking"),
+        Some(&serde_json::json!({"type": "adaptive"})),
+        "opus 4.8 must not send an enabled budget, got {body}"
+    );
+    assert_eq!(
+        body.pointer("/output_config/effort")
+            .and_then(Value::as_str),
+        Some("high"),
+        "effort stays beside adaptive thinking, got {body}"
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.max_reasoning_tokens"),
+        vec!["model rejects thinking.type enabled"],
+        "budget must be dropped, got {report:?}"
+    );
+    assert!(
+        !loss_dropped(&report, "sampling.reasoning_effort"),
+        "reasoning_effort must not be dropped, got {report:?}"
+    );
+    let effort_preserves = report
+        .events
+        .iter()
+        .filter(|event| {
+            event.path == "sampling.reasoning_effort" && event.action == LossAction::Preserve
+        })
+        .count();
+    assert_eq!(
+        effort_preserves, 1,
+        "one Preserve line for effort, got {report:?}"
+    );
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&serde_json::json!(4096)),
+        "a budget that was not written must not raise max_tokens, got {body}"
+    );
+}
+
+#[test]
+fn messages_encode_emits_thinking_adaptive_when_sonnet_5_include_thoughts_only() {
+    let (body, _) = encode_messages_model(
+        "claude-sonnet-5",
+        IrSampling::patch(|s| {
+            s.include_thoughts = Some(true);
+        }),
+    );
+    assert_eq!(
+        body.get("thinking"),
+        Some(&serde_json::json!({"type": "adaptive"})),
+        "include_thoughts alone must not invent budget_tokens 10240, got {body}"
+    );
+    assert!(
+        body.pointer("/thinking/budget_tokens").is_none(),
+        "sonnet 5 must not invent 10240, got {body}"
+    );
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&serde_json::json!(4096)),
+        "invented 10240 must not raise max_tokens, got {body}"
+    );
+}
+
+#[test]
+fn messages_encode_emits_thinking_adaptive_for_dated_and_bedrock_opus_4_8() {
+    for model in ["claude-opus-4-8-20260101", "us.anthropic.claude-opus-4-8"] {
+        let (body, report) = encode_messages_model(
+            model,
+            IrSampling::patch(|s| {
+                s.thinking_budget = Some(2048);
+            }),
+        );
+        assert_eq!(
+            body.get("thinking"),
+            Some(&serde_json::json!({"type": "adaptive"})),
+            "{model} must send adaptive with no budget, got {body}"
+        );
+        assert!(
+            body.pointer("/thinking/budget_tokens").is_none(),
+            "{model} must not write budget_tokens, got {body}"
+        );
+        assert!(
+            body.pointer("/output_config/effort").is_none(),
+            "{model} has no effort, got {body}"
+        );
+        assert_eq!(
+            loss_detail(&report, "sampling.thinking_budget"),
+            vec!["model rejects thinking.type enabled"],
+            "{model} must drop thinking_budget, got {report:?}"
+        );
+        assert!(
+            !loss_dropped(&report, "sampling.reasoning_effort"),
+            "{model} must not drop effort, got {report:?}"
+        );
+        assert_eq!(
+            body.get("max_tokens"),
+            Some(&serde_json::json!(4096)),
+            "{model} must not raise max_tokens from a dropped budget, got {body}"
+        );
+    }
+}
+
+#[test]
+fn messages_encode_emits_thinking_enabled_on_opus_4_5_with_effort() {
+    let (body, report) = encode_messages_model(
+        "claude-opus-4-5",
+        IrSampling::patch(|s| {
+            s.include_thoughts = Some(true);
+            s.thinking_budget = Some(2048);
+            s.reasoning_effort = Some("high".into());
+        }),
+    );
+    assert_eq!(
+        body.get("thinking"),
+        Some(&serde_json::json!({
+            "type": "enabled",
+            "budget_tokens": 2048
+        })),
+        "opus 4.5 still takes an enabled budget, got {body}"
+    );
+    assert_eq!(
+        body.pointer("/output_config/effort")
+            .and_then(Value::as_str),
+        Some("high"),
+        "opus 4.5 keeps effort beside the budget, got {body}"
+    );
+    assert!(
+        !loss_dropped(&report, "sampling.reasoning_effort"),
+        "opus 4.5 must not drop effort, got {report:?}"
+    );
+    assert!(
+        !loss_dropped(&report, "sampling.thinking_budget"),
+        "opus 4.5 still has a budget slot, got {report:?}"
+    );
+}
+
+#[test]
+fn messages_encode_emits_thinking_enabled_on_opus_4_6_and_sonnet_4_6() {
+    for model in ["claude-opus-4-6", "claude-sonnet-4-6"] {
+        let (body, _) = encode_messages_model(
+            model,
+            IrSampling::patch(|s| {
+                s.include_thoughts = Some(true);
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("enabled"),
+            "{model} still writes type enabled, got {body}"
+        );
+        assert_eq!(
+            body.pointer("/thinking/budget_tokens"),
+            Some(&serde_json::json!(10240)),
+            "{model} still uses the default budget, got {body}"
+        );
+    }
+}
+
 #[test]
 fn messages_reasoning_effort_none_does_not_enable_thinking() {
     let ir = user_ir(IrSampling::patch(|s| {
@@ -9693,6 +9873,15 @@ fn messages_thinking_on_opus_55_records_one_tool_choice_degrade() {
     let (bytes, report) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
     assert_eq!(
+        body.pointer("/thinking/type").and_then(Value::as_str),
+        Some("adaptive"),
+        "opus 5.5 rejects an enabled budget, got {body}"
+    );
+    assert!(
+        body.pointer("/thinking/budget_tokens").is_none(),
+        "opus 5.5 must not keep budget_tokens, got {body}"
+    );
+    assert_eq!(
         body.pointer("/tool_choice/type").and_then(Value::as_str),
         Some("auto"),
         "{body}"
@@ -9706,8 +9895,13 @@ fn messages_thinking_on_opus_55_records_one_tool_choice_degrade() {
         .collect();
     assert_eq!(
         details,
-        vec!["thinking forces tool_choice auto"],
-        "thinking already rewrote the choice, got {report:?}"
+        vec!["model forces tool_choice auto"],
+        "adaptive thinking does not force tool_choice; the model rule does once, got {report:?}"
+    );
+    assert_eq!(
+        loss_detail(&report, "sampling.max_reasoning_tokens"),
+        vec!["model rejects thinking.type enabled"],
+        "opus 5.5 drops the budget, got {report:?}"
     );
 }
 
