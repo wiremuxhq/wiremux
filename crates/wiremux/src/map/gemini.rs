@@ -210,6 +210,14 @@ fn decode_content(
             }
             let media = str_field(inline, "mimeType").unwrap_or_default();
             let data = str_field(inline, "data").unwrap_or_default();
+            // A missing mime is not an image. Encode must not add mimeType: "".
+            if media.trim().is_empty() && !data.trim().is_empty() {
+                text_parts.push(IrPart::Raw {
+                    type_name: "inlineData".into(),
+                    raw: part.clone(),
+                });
+                continue;
+            }
             if is_audio_media_type(&media) {
                 text_parts.push(IrPart::Audio {
                     data,
@@ -1358,6 +1366,10 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Vec<Value> {
                     report.record("part.image", LossAction::Drop, "image data is empty");
                     continue;
                 }
+                if media_type.trim().is_empty() {
+                    report.record("part.image", LossAction::Drop, "media_type is missing");
+                    continue;
+                }
                 out.push(json!({
                     "inlineData": { "mimeType": media_type, "data": data }
                 }));
@@ -1400,6 +1412,13 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Vec<Value> {
                     LossAction::Drop,
                     "S3 document has no Gemini slot",
                 );
+            }
+            IrPart::Document {
+                source: IrDocumentSource::Base64(data),
+                media_type,
+                ..
+            } if !data.trim().is_empty() && media_type.trim().is_empty() => {
+                report.record("part.document", LossAction::Drop, "media_type is missing");
             }
             IrPart::Document {
                 source, media_type, ..
@@ -1482,6 +1501,10 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Vec<Value> {
                 {
                     if b64.trim().is_empty() {
                         report.record("part.image", LossAction::Drop, "image data is empty");
+                        continue;
+                    }
+                    if mime.trim().is_empty() {
+                        report.record("part.image", LossAction::Drop, "media_type is missing");
                         continue;
                     }
                     out.push(json!({

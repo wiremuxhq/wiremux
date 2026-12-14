@@ -10387,6 +10387,109 @@ fn gemini_media_resolution_round_trip() {
 }
 
 #[test]
+fn gemini_inline_data_without_mime_type_stays_unlabeled() {
+    let req = br#"{
+        "contents": [{
+            "role": "user",
+            "parts": [{ "inlineData": { "data": "/9j/4AAQ" } }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Gemini, req).expect("decode");
+    assert!(
+        ir.items.iter().any(|item| matches!(
+            item,
+            IrItem::User { parts } if parts.iter().any(|part| matches!(
+                part,
+                IrPart::Raw { type_name, raw }
+                    if type_name == "inlineData"
+                        && raw.pointer("/inlineData/mimeType").is_none()
+                        && raw.pointer("/inlineData/data").and_then(Value::as_str) == Some("/9j/4AAQ")
+            ))
+        )),
+        "unlabeled inlineData stays raw, got {:?}",
+        ir.items
+    );
+    let (bytes, _) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert!(
+        body.pointer("/contents/0/parts/0/inlineData/mimeType")
+            .is_none(),
+        "must not write an empty mimeType, got {body}"
+    );
+    assert_eq!(
+        body.pointer("/contents/0/parts/0/inlineData/data")
+            .and_then(Value::as_str),
+        Some("/9j/4AAQ"),
+        "bytes stay, got {body}"
+    );
+    assert!(
+        !body.to_string().contains("image/png"),
+        "must not invent image/png, got {body}"
+    );
+
+    for (wire, profile) in [
+        (Wire::ChatCompletions, chat_profile()),
+        (Wire::Messages, messages_profile()),
+        (Wire::Responses, hard_error_profile()),
+        (Wire::Converse, converse_profile()),
+    ] {
+        match encode(wire, &ir, &profile) {
+            Ok((bytes, report)) => {
+                let encoded = String::from_utf8(bytes).expect("utf8");
+                assert!(
+                    !encoded.contains("/9j/4AAQ") && !encoded.contains("inlineData"),
+                    "{wire:?} must not paste unlabeled Gemini inlineData, got {encoded} {report:?}"
+                );
+                assert!(
+                    report
+                        .events
+                        .iter()
+                        .any(|event| event.action == LossAction::Drop),
+                    "{wire:?} must record the drop, got {report:?}"
+                );
+            }
+            Err(err) => {
+                let detail = err.to_string();
+                assert!(
+                    !detail.contains("/9j/4AAQ"),
+                    "{wire:?} error must not carry the image bytes, got {detail}"
+                );
+                assert!(
+                    detail.contains("dropped")
+                        || detail.contains("no slot")
+                        || detail.contains("not ")
+                        || detail.contains("must not be empty"),
+                    "{wire:?} error must name the drop, got {detail}"
+                );
+            }
+        }
+    }
+
+    let blank_mime = br#"{
+        "model": "gpt-4o",
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "image_url",
+                "image_url": { "url": "data:;base64,AAAA" }
+            }]
+        }]
+    }"#;
+    let (chat_ir, _) = decode(Wire::ChatCompletions, blank_mime).expect("decode chat");
+    let err = encode(Wire::Gemini, &chat_ir, &gemini_profile())
+        .expect_err("a blank mime is not Gemini inlineData");
+    let detail = err.to_string();
+    assert!(
+        detail.contains("media_type is missing"),
+        "blank mime data URL must be a recorded drop, got {detail}"
+    );
+    assert!(
+        !detail.contains("AAAA") && !detail.contains("mimeType"),
+        "the drop must not write mimeType or the bytes, got {detail}"
+    );
+}
+
+#[test]
 fn gemini_part_media_resolution_round_trip() {
     let req = br#"{
         "contents": [{
