@@ -12834,6 +12834,458 @@ fn messages_document_url_omits_media_type() {
 }
 
 #[test]
+fn missing_media_type_is_not_labeled_png_or_pdf() {
+    let messages = br#"{
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 16,
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "image",
+                "source": { "type": "base64", "data": "/9j/4AAQ" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Messages, messages).expect("decode");
+    assert!(
+        ir.items.iter().any(|item| matches!(
+            item,
+            IrItem::User { parts } if parts.iter().any(|part| matches!(
+                part,
+                IrPart::Raw { type_name, raw }
+                    if type_name == "image"
+                        && raw.pointer("/source/media_type").is_none()
+                        && raw.pointer("/source/data").and_then(Value::as_str) == Some("/9j/4AAQ")
+            ))
+        )),
+        "unlabeled image stays raw, got {:?}",
+        ir.items
+    );
+    let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let encoded = body.to_string();
+    assert!(
+        !encoded.contains("image/png"),
+        "must not invent image/png, got {body}"
+    );
+    assert!(encoded.contains("/9j/4AAQ"), "bytes stay, got {body}");
+    assert!(
+        body.pointer("/messages/0/content/0/source/media_type")
+            .is_none(),
+        "passthrough must not add media_type, got {body}"
+    );
+
+    let labeled = br#"{
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 16,
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "image",
+                "source": { "type": "base64", "media_type": "image/jpeg", "data": "/9j/4AAQ" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Messages, labeled).expect("decode");
+    assert!(
+        ir.items.iter().any(|item| matches!(
+            item,
+            IrItem::User { parts } if parts.iter().any(|part| matches!(
+                part,
+                IrPart::ImageBase64 { media_type, data }
+                    if media_type == "image/jpeg" && data == "/9j/4AAQ"
+            ))
+        )),
+        "a stated type stays, got {:?}",
+        ir.items
+    );
+
+    let document = br#"{
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 16,
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "document",
+                "source": { "type": "base64", "data": "AAAA" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Messages, document).expect("decode");
+    let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert!(
+        !body.to_string().contains("application/pdf"),
+        "unlabeled document must not become pdf, got {body}"
+    );
+    assert!(
+        body.pointer("/messages/0/content/0/source/media_type")
+            .is_none(),
+        "passthrough must not add media_type, got {body}"
+    );
+    assert_eq!(
+        body.pointer("/messages/0/content/0/source/data")
+            .and_then(Value::as_str),
+        Some("AAAA"),
+        "unlabeled document bytes stay, got {body}"
+    );
+
+    let text_doc = br#"{
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 16,
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "document",
+                "source": { "type": "text", "data": "hello" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Messages, text_doc).expect("decode");
+    assert!(
+        ir.items.iter().any(|item| matches!(
+            item,
+            IrItem::User { parts } if parts.iter().any(|part| matches!(
+                part,
+                IrPart::Document { media_type, source: IrDocumentSource::Text(text), .. }
+                    if media_type == "text/plain" && text == "hello"
+            ))
+        )),
+        "text documents stay text/plain, got {:?}",
+        ir.items
+    );
+
+    let responses = br#"{
+        "model": "gpt-5",
+        "input": [{
+            "role": "user",
+            "content": [{ "type": "input_image", "data": "/9j/4AAQ" }]
+        }]
+    }"#;
+    let profile = profile(
+        r#"
+schema_version = 1
+id = "test-responses"
+wire = "responses"
+tool_type_policy = "hard-error"
+"#,
+    );
+    let (ir, _) = decode(Wire::Responses, responses).expect("decode");
+    let (bytes, _) = encode(Wire::Responses, &ir, &profile).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert!(
+        !body.to_string().contains("image/png"),
+        "Responses must not invent image/png, got {body}"
+    );
+    assert!(
+        body.to_string().contains("/9j/4AAQ"),
+        "Responses bytes stay, got {body}"
+    );
+
+    let converse = br#"{
+        "messages": [{
+            "role": "user",
+            "content": [{ "image": { "source": { "bytes": "/9j/4AAQ" } } }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Converse, converse).expect("decode");
+    let (bytes, _) = encode(Wire::Converse, &ir, &converse_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert!(
+        body.pointer("/messages/0/content/0/image/format").is_none(),
+        "Converse must not invent png, got {body}"
+    );
+    assert_eq!(
+        body.pointer("/messages/0/content/0/image/source/bytes")
+            .and_then(Value::as_str),
+        Some("/9j/4AAQ"),
+        "{body}"
+    );
+
+    let chat_file = br#"{
+        "model": "gpt-4o",
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "file",
+                "file": { "filename": "notes.bin", "file_data": "AAAA" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::ChatCompletions, chat_file).expect("decode");
+    let (bytes, _) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/messages/0/content/0/file/file_data")
+            .and_then(Value::as_str),
+        Some("AAAA"),
+        "Chat file bytes stay, got {body}"
+    );
+    assert!(
+        !body.to_string().contains("application/pdf"),
+        "Chat file must not become pdf, got {body}"
+    );
+
+    let blank_url = br#"{
+        "model": "gpt-4o",
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "image_url",
+                "image_url": { "url": "data:;base64,AAAA" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::ChatCompletions, blank_url).expect("decode");
+    let (bytes, _) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/messages/0/content/0/image_url/url")
+            .and_then(Value::as_str),
+        Some("data:;base64,AAAA"),
+        "blank mime data URL stays, got {body}"
+    );
+    assert!(
+        !body.to_string().contains("image/png"),
+        "blank mime must not become png, got {body}"
+    );
+
+    let blank_file = br#"{
+        "model": "gpt-4o",
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "file",
+                "file": { "filename": "notes.bin", "file_data": "data:;base64,BBBB" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::ChatCompletions, blank_file).expect("decode");
+    let (bytes, _) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/messages/0/content/0/file/file_data")
+            .and_then(Value::as_str),
+        Some("data:;base64,BBBB"),
+        "blank mime file URL stays, got {body}"
+    );
+
+    let (messages_ir, _) = decode(Wire::Messages, messages).expect("decode");
+    let (bytes, report) = encode(Wire::Responses, &messages_ir, &profile).expect("encode");
+    let encoded = String::from_utf8(bytes).expect("utf8");
+    assert!(
+        !encoded.contains("/9j/4AAQ"),
+        "Messages image must not be pasted into Responses, got {encoded}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("Messages image")),
+        "cross-wire Messages image must be a recorded drop, got {report:?}"
+    );
+    let err = encode(Wire::Converse, &messages_ir, &converse_profile())
+        .expect_err("a foreign image is not a Converse image");
+    let detail = err.to_string();
+    assert!(
+        detail.contains("converse image/raw dropped"),
+        "cross-wire Messages image must be a recorded drop, got {detail}"
+    );
+    assert!(
+        !detail.contains("/9j/4AAQ"),
+        "the drop must not carry the image bytes, got {detail}"
+    );
+
+    let (responses_ir, _) = decode(Wire::Responses, responses).expect("decode");
+    let (bytes, report) =
+        encode(Wire::Messages, &responses_ir, &messages_profile()).expect("encode");
+    let encoded = String::from_utf8(bytes).expect("utf8");
+    assert!(
+        !encoded.contains("/9j/4AAQ"),
+        "Responses image must not be pasted into Messages, got {encoded}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("not Messages-shaped")),
+        "cross-wire Responses image must be a recorded drop, got {report:?}"
+    );
+}
+
+#[test]
+fn unlabeled_media_round_trips_outside_user_text() {
+    let messages_url = br#"{
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 16,
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "image",
+                "source": { "type": "url", "url": "data:;base64,AAAA" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Messages, messages_url).expect("decode");
+    let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/messages/0/content/0/source/url")
+            .and_then(Value::as_str),
+        Some("data:;base64,AAAA"),
+        "blank mime URL stays, got {body}"
+    );
+    assert!(
+        !body.to_string().contains("image/png"),
+        "blank mime URL must not become png, got {body}"
+    );
+
+    let chat_file_url = br#"{
+        "model": "gpt-4o",
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "file",
+                "file": { "file_url": "data:;base64,CCCC" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::ChatCompletions, chat_file_url).expect("decode");
+    let (bytes, _) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/messages/0/content/0/file/file_url")
+            .and_then(Value::as_str),
+        Some("data:;base64,CCCC"),
+        "blank mime file_url stays, got {body}"
+    );
+
+    let chat_tool = br#"{
+        "model": "gpt-4o",
+        "messages": [{
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": [{
+                "type": "file",
+                "file": { "filename": "notes.bin", "file_data": "AAAA" }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::ChatCompletions, chat_tool).expect("decode");
+    let (bytes, report) = encode(Wire::ChatCompletions, &ir, &chat_profile()).expect("encode");
+    let encoded = String::from_utf8(bytes).expect("utf8");
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("tool result file has no slot")),
+        "Chat tool file must be a recorded drop, got {report:?} {encoded}"
+    );
+
+    let (chat_ir, _) = decode(
+        Wire::ChatCompletions,
+        br#"{
+            "model": "gpt-4o",
+            "messages": [{
+                "role": "user",
+                "content": [{
+                    "type": "file",
+                    "file": { "filename": "notes.bin", "file_data": "AAAA" }
+                }]
+            }]
+        }"#,
+    )
+    .expect("decode");
+    let (bytes, report) = encode(Wire::Responses, &chat_ir, &flatten_profile()).expect("encode");
+    let encoded = String::from_utf8(bytes).expect("utf8");
+    assert!(
+        !encoded.contains("AAAA"),
+        "Chat file must not be pasted into Responses, got {encoded}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("Chat file has no Responses slot")),
+        "Chat file on Responses must be a recorded drop, got {report:?}"
+    );
+
+    let converse_tool = br#"{
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "toolResult": {
+                    "toolUseId": "t1",
+                    "content": [{ "image": { "source": { "bytes": "/9j/4AAQ" } } }]
+                }
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Converse, converse_tool).expect("decode");
+    let (bytes, report) = encode(Wire::Converse, &ir, &converse_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/messages/0/content/0/toolResult/content/0/image/source/bytes")
+            .and_then(Value::as_str),
+        Some("/9j/4AAQ"),
+        "tool image bytes stay, got {body} {report:?}"
+    );
+    assert!(
+        body.pointer("/messages/0/content/0/toolResult/content/0/text")
+            .is_none(),
+        "image-only tool result must not become a dot, got {body}"
+    );
+
+    let responses_tool = br#"{
+        "model": "gpt-5",
+        "input": [{
+            "type": "function_call_output",
+            "call_id": "call_1",
+            "output": [{ "type": "input_image", "data": "/9j/4AAQ" }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Responses, responses_tool).expect("decode");
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/input/0/output/0/data")
+            .and_then(Value::as_str),
+        Some("/9j/4AAQ"),
+        "function output image bytes stay, got {body}"
+    );
+    assert!(
+        !body.to_string().contains("image/png"),
+        "function output must not invent png, got {body}"
+    );
+
+    let responses_file = br#"{
+        "model": "gpt-5",
+        "input": [{
+            "type": "function_call_output",
+            "call_id": "call_1",
+            "output": [{
+                "type": "input_file",
+                "filename": "notes.bin",
+                "file_data": "AAAA"
+            }]
+        }]
+    }"#;
+    let (ir, _) = decode(Wire::Responses, responses_file).expect("decode");
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body.pointer("/input/0/output/0/file_data")
+            .and_then(Value::as_str),
+        Some("AAAA"),
+        "function output file bytes stay, got {body}"
+    );
+    assert!(
+        !body.to_string().contains("application/pdf"),
+        "function output file must not become pdf, got {body}"
+    );
+}
+
+#[test]
 fn responses_input_file_part_round_trips_as_document() {
     let req = br#"{
         "model": "gpt-5",

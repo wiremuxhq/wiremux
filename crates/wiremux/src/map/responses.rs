@@ -230,7 +230,12 @@ fn decode_part(part: &Value) -> Option<IrPart> {
             .get("text")
             .and_then(Value::as_str)
             .map(|t| IrPart::Text(t.to_string())),
-        "input_image" | "image" => decode_image(part),
+        "input_image" | "image" => decode_image(part).or_else(|| {
+            Some(IrPart::Raw {
+                type_name: type_name.to_string(),
+                raw: part.clone(),
+            })
+        }),
         "input_file" | "file" => decode_openai_file_part(part),
         "input_audio" => decode_input_audio_part(part),
         "thinking" => Some(IrPart::Thinking {
@@ -281,6 +286,7 @@ fn decode_image(part: &Value) -> Option<IrPart> {
         if file_id.is_none()
             && detail.is_none()
             && let Some((media_type, data)) = super::split_data_url(&url)
+            && !media_type.trim().is_empty()
         {
             return Some(IrPart::ImageBase64 {
                 media_type: media_type.to_string(),
@@ -297,10 +303,11 @@ fn decode_image(part: &Value) -> Option<IrPart> {
     if let Some(data) =
         str_field(part, "data").or_else(|| part.get("source").and_then(|s| str_field(s, "data")))
     {
+        let media_type = str_field(part, "media_type")
+            .or_else(|| part.get("source").and_then(|s| str_field(s, "media_type")))
+            .filter(|media_type| !media_type.trim().is_empty());
         return Some(IrPart::ImageBase64 {
-            media_type: str_field(part, "media_type")
-                .or_else(|| part.get("source").and_then(|s| str_field(s, "media_type")))
-                .unwrap_or_else(|| "image/png".into()),
+            media_type: media_type?,
             data,
         });
     }
@@ -867,6 +874,26 @@ fn peel_signed_thinking(
     rest
 }
 
+/// A Messages or Chat media object. Responses rejects these part types.
+fn responses_blocked_media_detail(raw: &Value) -> Option<&'static str> {
+    if messages_file_image_raw(raw) {
+        return Some("Messages image file_id has no Responses slot");
+    }
+    if super::messages_media_block(raw) {
+        return Some(
+            if raw.get("type").and_then(Value::as_str) == Some("document") {
+                "Messages document has no Responses slot"
+            } else {
+                "Messages image has no Responses slot"
+            },
+        );
+    }
+    if super::chat_file_raw(raw) {
+        return Some("Chat file has no Responses slot");
+    }
+    None
+}
+
 /// A Messages Files API image. `responses_raw_passthrough` would copy
 /// `type: image` into a Responses body, which rejects that part.
 fn messages_file_image_raw(raw: &Value) -> bool {
@@ -926,12 +953,8 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                     } else if super::plain_media_part(part).is_some() {
                         report.record("part.media_hint", LossAction::Drop, "no slot");
                         true
-                    } else if messages_file_image_raw(raw) {
-                        report.record(
-                            "part.raw",
-                            LossAction::Drop,
-                            "Messages image file_id has no Responses slot",
-                        );
+                    } else if let Some(detail) = responses_blocked_media_detail(raw) {
+                        report.record("part.raw", LossAction::Drop, detail);
                         false
                     } else if responses_raw_passthrough(raw) {
                         true
@@ -978,6 +1001,10 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                     IrPart::ImageBase64 { media_type, data } => {
                         if data.trim().is_empty() {
                             report.record("part.image", LossAction::Drop, "image data is empty");
+                            return None;
+                        }
+                        if media_type.trim().is_empty() {
+                            report.record("part.image", LossAction::Drop, "media_type is missing");
                             return None;
                         }
                         json!({
@@ -1047,6 +1074,9 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                                 IrPart::Text(text) => json!({"type": text_ty, "text": text}),
                                 _ => raw.clone(),
                             }
+                        } else if let Some(detail) = responses_blocked_media_detail(raw) {
+                            report.record("part.raw", LossAction::Drop, detail);
+                            return None;
                         } else {
                             raw.clone()
                         }
@@ -1119,11 +1149,10 @@ fn encode_document(
                 report.record("part.document", LossAction::Drop, "document data is empty");
                 return None;
             }
-            let media_type = if media_type.is_empty() {
-                "application/pdf"
-            } else {
-                media_type
-            };
+            if media_type.trim().is_empty() {
+                report.record("part.document", LossAction::Drop, "media_type is missing");
+                return None;
+            }
             if obj.get("filename").and_then(Value::as_str).is_none() {
                 obj["filename"] = json!(super::document_filename(None, media_type));
             }
@@ -1193,6 +1222,8 @@ fn encode_function_output(
             IrPart::ImageBase64 { media_type, data } => {
                 if data.trim().is_empty() {
                     report.record("part.image", LossAction::Drop, "image data is empty");
+                } else if media_type.trim().is_empty() {
+                    report.record("part.image", LossAction::Drop, "media_type is missing");
                 } else {
                     content.push(json!({
                         "type": "input_image",
@@ -1219,12 +1250,17 @@ fn encode_function_output(
                 kept_structured = true;
             }
             IrPart::Raw { type_name, .. } if type_name == "json" => {}
-            IrPart::Raw { .. } => {
+            IrPart::Raw { raw, .. } => {
                 if let Some((media_type, data)) = super::function_response_image(part) {
                     content.push(json!({
                         "type": "input_image",
                         "image_url": format!("data:{media_type};base64,{data}")
                     }));
+                    kept_structured = true;
+                } else if let Some(detail) = responses_blocked_media_detail(raw) {
+                    report.record(format!("items[{idx}].part"), LossAction::Drop, detail);
+                } else if responses_raw_passthrough(raw) {
+                    content.push(raw.clone());
                     kept_structured = true;
                 } else {
                     report.record(

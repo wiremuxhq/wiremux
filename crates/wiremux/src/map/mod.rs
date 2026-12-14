@@ -796,7 +796,7 @@ fn media_type_from_converse_image_format(format: &str) -> String {
         "jpeg" | "jpg" => "image/jpeg".into(),
         "gif" => "image/gif".into(),
         "webp" => "image/webp".into(),
-        "" => "image/png".into(),
+        "" => String::new(),
         other => format!("image/{other}"),
     }
 }
@@ -1117,6 +1117,18 @@ fn document_ref_source(uri: String) -> IrDocumentSource {
     }
 }
 
+fn original_file_part(part: &Value) -> IrPart {
+    IrPart::Raw {
+        type_name: part
+            .get("type")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("input_file")
+            .to_string(),
+        raw: part.clone(),
+    }
+}
+
 fn decode_openai_file_part(part: &Value) -> Option<IrPart> {
     let file = part.get("file").unwrap_or(part);
     let name = str_field(file, "filename")
@@ -1141,6 +1153,11 @@ fn decode_openai_file_part(part: &Value) -> Option<IrPart> {
         .or_else(|| str_field(file, "url"))
         .or_else(|| str_field(part, "url"))
     {
+        // `data:;base64,...` is not an http file id. Keeping the part
+        // avoids rewriting it as `file_id` of the whole URL.
+        if split_data_url(&url).is_some_and(|(mime, _)| mime.trim().is_empty()) {
+            return Some(original_file_part(part));
+        }
         return Some(IrPart::Document {
             source: document_ref_source(url),
             media_type,
@@ -1152,14 +1169,19 @@ fn decode_openai_file_part(part: &Value) -> Option<IrPart> {
     let data = str_field(file, "file_data")
         .or_else(|| str_field(part, "file_data"))
         .or_else(|| str_field(file, "data"))?;
-    let (media_type, payload) = if let Some((mt, b64)) = split_data_url(&data) {
+    // A data URL with no mime, or bare bytes with no media_type, must stay
+    // the original part. Building a document here drops the bytes on encode.
+    let split = split_data_url(&data);
+    let keep_original = match split {
+        Some((mt, _)) => mt.trim().is_empty(),
+        None => media_type.trim().is_empty(),
+    };
+    if keep_original {
+        return Some(original_file_part(part));
+    }
+    let (media_type, payload) = if let Some((mt, b64)) = split {
         (mt.to_string(), b64.to_string())
     } else {
-        let media_type = if media_type.is_empty() {
-            "application/pdf".into()
-        } else {
-            media_type
-        };
         (media_type, data)
     };
     Some(IrPart::Document {
@@ -1259,6 +1281,35 @@ fn raw_type_name(raw: &Value) -> Option<&str> {
 /// Messages-shaped Raw has a nonempty `type` and no Gemini file keys.
 fn messages_raw_passthrough(raw: &Value) -> bool {
     raw_type_name(raw).is_some() && !is_gemini_file_raw(raw)
+}
+
+/// Chat Completions file object. Responses `input_file` uses a different type.
+fn chat_file_raw(raw: &Value) -> bool {
+    raw.get("type").and_then(Value::as_str) == Some("file")
+        && (raw.get("file").is_some()
+            || raw.get("file_data").is_some()
+            || raw.get("file_id").is_some()
+            || raw.get("file_url").is_some())
+}
+
+/// Messages image and document blocks carry `source`. A Responses `type: image`
+/// part does not, so the two must not share a passthrough.
+fn messages_media_block(raw: &Value) -> bool {
+    matches!(
+        raw.get("type").and_then(Value::as_str),
+        Some("image" | "document")
+    ) && raw.get("source").is_some()
+}
+
+/// Media raw that belongs on Chat or Responses. Pasting it into Messages
+/// fails that schema and records no loss.
+fn foreign_media_for_messages(raw: &Value) -> bool {
+    match raw.get("type").and_then(Value::as_str) {
+        Some("input_image" | "input_file") => true,
+        Some("image") => raw.get("source").is_none(),
+        Some("file") => chat_file_raw(raw),
+        _ => false,
+    }
 }
 
 /// Responses-shaped Raw has a nonempty `type` and no Gemini file keys.
