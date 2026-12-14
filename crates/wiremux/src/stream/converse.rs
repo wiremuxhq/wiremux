@@ -213,6 +213,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
             completion_tokens,
             cache_read_tokens,
             cache_write_tokens,
+            reasoning_tokens,
             ..
         } => Ok(json!({
             "metadata": {
@@ -221,6 +222,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
                     *completion_tokens,
                     *cache_read_tokens,
                     *cache_write_tokens,
+                    *reasoning_tokens,
                 )
             }
         })),
@@ -321,6 +323,7 @@ pub(super) fn encode_complete(events: &[IrStreamEvent]) -> Result<Value, MapErro
                 completion_tokens,
                 cache_read_tokens,
                 cache_write_tokens,
+                reasoning_tokens,
                 ..
             } => {
                 usage = Some((
@@ -328,6 +331,7 @@ pub(super) fn encode_complete(events: &[IrStreamEvent]) -> Result<Value, MapErro
                     *completion_tokens,
                     *cache_read_tokens,
                     *cache_write_tokens,
+                    *reasoning_tokens,
                 ));
             }
             IrStreamEvent::Protocol { item_type, payload }
@@ -450,8 +454,8 @@ pub(super) fn encode_complete(events: &[IrStreamEvent]) -> Result<Value, MapErro
     if let Some(tier) = service_tier {
         body["serviceTier"] = json!({ "type": tier });
     }
-    if let Some((input, output, cache_read, cache_write)) = usage {
-        body["usage"] = encode_converse_usage(input, output, cache_read, cache_write);
+    if let Some((input, output, cache_read, cache_write, reasoning)) = usage {
+        body["usage"] = encode_converse_usage(input, output, cache_read, cache_write, reasoning);
     }
     for (key, fields) in passthrough {
         body[key] = fields;
@@ -848,10 +852,15 @@ fn encode_converse_usage(
     completion_tokens: u32,
     cache_read_tokens: u32,
     cache_write_tokens: u32,
+    reasoning_tokens: u32,
 ) -> Value {
+    // Chat, Messages, and Responses fold reasoning into the visible
+    // output count. Converse has no separate reasoning field, so
+    // `outputTokens` includes it. A reasoning-only total is not zero.
+    let output_tokens = completion_tokens.saturating_add(reasoning_tokens);
     let mut usage = json!({
         "inputTokens": prompt_tokens,
-        "outputTokens": completion_tokens,
+        "outputTokens": output_tokens,
     });
     if cache_read_tokens > 0 {
         usage["cacheReadInputTokens"] = json!(cache_read_tokens);
@@ -1377,5 +1386,42 @@ base_url = "http://127.0.0.1"
             .expect("contentBlockStop object");
         assert!(value.get("contentBlockIndex").is_none(), "{value}");
         assert!(block.get("contentBlockIndex").is_none(), "{value}");
+    }
+
+    fn reasoning_only_usage() -> IrStreamEvent {
+        IrStreamEvent::Usage {
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 12,
+            audio_tokens: 0,
+            completion_audio_tokens: 0,
+            inference_geo: None,
+        }
+    }
+
+    #[test]
+    fn converse_output_tokens_include_reasoning() {
+        let usage = reasoning_only_usage();
+        let body = super::super::encode_response(
+            wiremux_auth::Wire::Converse,
+            &[
+                IrStreamEvent::FinishReason {
+                    reason: "stop".into(),
+                    vendor: None,
+                },
+                usage.clone(),
+            ],
+        )
+        .expect("complete");
+        assert_eq!(body["usage"]["outputTokens"], 12, "{body}");
+        assert_eq!(body["usage"]["totalTokens"], 12, "{body}");
+        assert_eq!(body["stopReason"], "end_turn");
+        let frame = super::super::encode_stream_event(wiremux_auth::Wire::Converse, &usage)
+            .expect("stream");
+        let value: Value = serde_json::from_str(&frame.data).expect("json");
+        assert_eq!(value["metadata"]["usage"]["outputTokens"], 12, "{value}");
+        assert_eq!(value["metadata"]["usage"]["totalTokens"], 12, "{value}");
     }
 }
