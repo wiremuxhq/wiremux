@@ -1564,8 +1564,10 @@ fn decode_response_value(
 
 fn decode_chat_complete(value: &Value) -> Result<Vec<IrStreamEvent>, MapError> {
     // An empty choice is not a completion. Match `json_has_completion`.
+    // A non-empty string `error` fails the same way as an error object.
     if !crate::completion::json_has_completion(value)
-        && value.get("error").is_some_and(Value::is_object)
+        && (value.get("error").is_some_and(Value::is_object)
+            || crate::completion::json_string_error(value).is_some())
     {
         let detail = plain_error_detail(value).unwrap_or_else(|| "vendor error".to_string());
         return Err(MapError::Invalid(detail));
@@ -1892,6 +1894,16 @@ fn decode_messages_complete(value: &Value) -> Result<Vec<IrStreamEvent>, MapErro
 }
 
 pub(super) fn responses_gateway_error(value: &Value) -> Option<String> {
+    gateway_error(value, true)
+}
+
+/// Same as [`responses_gateway_error`], but a `response.*` `type` is the
+/// event name. It does not hide an empty `error` on that frame.
+pub(super) fn responses_frame_gateway_error(value: &Value) -> Option<String> {
+    gateway_error(value, false)
+}
+
+fn gateway_error(value: &Value, honor_event_type: bool) -> Option<String> {
     // A real Responses object carries `status` or `object`. A gateway
     // failure is only an `error` string or object. Treating that as
     // `response.completed` emits Done, which encodes as a finished stop.
@@ -1901,9 +1913,11 @@ pub(super) fn responses_gateway_error(value: &Value) -> Option<String> {
     if value.get("object").and_then(Value::as_str) == Some("response") {
         return None;
     }
-    let ty = value.get("type").and_then(Value::as_str).unwrap_or("");
-    if ty.starts_with("response.") {
-        return None;
+    if honor_event_type {
+        let ty = value.get("type").and_then(Value::as_str).unwrap_or("");
+        if ty.starts_with("response.") {
+            return None;
+        }
     }
     if ["output", "content", "choices", "candidates"]
         .iter()
@@ -1916,7 +1930,14 @@ pub(super) fn responses_gateway_error(value: &Value) -> Option<String> {
     {
         return None;
     }
-    plain_error_detail(value)
+    if let Some(detail) = plain_error_detail(value) {
+        return Some(detail);
+    }
+    // `{}` and `{"type":"error"}` have no detail. Same words as the other wires.
+    if value.get("error").is_some_and(Value::is_object) && !responses_has_visible_output(value) {
+        return Some("vendor error".to_string());
+    }
+    None
 }
 
 fn plain_error_detail(value: &Value) -> Option<String> {
@@ -2568,6 +2589,19 @@ wire = "responses"
             err.to_string().contains("model catalog unavailable"),
             "{err}"
         );
+        for body in [
+            br#"{"error":{}}"#.as_slice(),
+            br#"{"error":{"type":"error"}}"#.as_slice(),
+        ] {
+            let err = decode_response(Wire::Responses, body, &profile)
+                .expect_err("empty responses error");
+            match err {
+                MapError::Invalid(text) => {
+                    assert!(text.contains("vendor error"), "{text}");
+                }
+                other => panic!("expected Invalid, got {other}"),
+            }
+        }
 
         let err = decode_response(
             Wire::Responses,
@@ -2610,6 +2644,18 @@ wire = "chat-completions"
             err.to_string().contains("model catalog unavailable"),
             "{err}"
         );
+        let err = decode_response(
+            Wire::ChatCompletions,
+            br#"{"error":"model catalog unavailable"}"#,
+            &chat,
+        )
+        .expect_err("chat string error");
+        match err {
+            MapError::Invalid(text) => {
+                assert!(text.contains("model catalog unavailable"), "{text}");
+            }
+            other => panic!("expected Invalid, got {other}"),
+        }
         let kept = decode_response(
             Wire::ChatCompletions,
             br#"{"choices":[{"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}],"error":{"message":"please wait"}}"#,
@@ -2621,6 +2667,18 @@ wire = "chat-completions"
                 .any(|ev| matches!(ev, IrStreamEvent::TextDelta { text } if text == "Hi")),
             "{kept:?}"
         );
+        let kept_string = decode_response(
+            Wire::ChatCompletions,
+            br#"{"choices":[{"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}],"error":"please wait"}"#,
+            &chat,
+        )
+        .expect("string error beside text");
+        assert!(
+            kept_string
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::TextDelta { text } if text == "Hi")),
+            "{kept_string:?}"
+        );
         let err = decode_response(
             Wire::ChatCompletions,
             br#"{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"error":{"message":"overloaded"}}"#,
@@ -2628,6 +2686,18 @@ wire = "chat-completions"
         )
         .expect_err("empty choice hides the error");
         assert!(err.to_string().contains("overloaded"), "{err}");
+        let err = decode_response(
+            Wire::ChatCompletions,
+            br#"{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"error":"overloaded"}"#,
+            &chat,
+        )
+        .expect_err("empty choice hides the string error");
+        match err {
+            MapError::Invalid(text) => {
+                assert!(text.contains("overloaded"), "{text}");
+            }
+            other => panic!("expected Invalid, got {other}"),
+        }
         let err = decode_response(Wire::ChatCompletions, br#"{"error":{"code":503}}"#, &chat)
             .expect_err("numeric code");
         assert!(err.to_string().contains("503"), "{err}");
@@ -2982,6 +3052,20 @@ wire = "messages"
             match err {
                 MapError::Invalid(text) => {
                     assert!(text.contains("vendor error"), "{wire:?} {text}");
+                }
+                other => panic!("expected Invalid, got {other}"),
+            }
+        }
+        let responses = responses_profile();
+        for body in [
+            br#"{"error":{}}"#.as_slice(),
+            br#"{"error":{"type":"error"}}"#.as_slice(),
+        ] {
+            let err = decode_response(Wire::Responses, body, &responses)
+                .expect_err("empty responses error");
+            match err {
+                MapError::Invalid(text) => {
+                    assert!(text.contains("vendor error"), "{text}");
                 }
                 other => panic!("expected Invalid, got {other}"),
             }
