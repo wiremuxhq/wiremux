@@ -8,8 +8,8 @@ use super::tools::{PreparedTool, decode_tool};
 use super::{
     MapError, bool_field, drop_dest_chat_sampling_extras, drop_dest_logprobs,
     drop_dest_n_and_penalties, drop_dest_output_modalities, drop_dest_top_logprobs,
-    drop_responses_request_fields, f32_field, messages_raw_passthrough, off_dialect_raw_path,
-    stop_values, str_field, u32_field, value_as_string,
+    drop_responses_request_fields, f32_field, foreign_media_for_messages, messages_raw_passthrough,
+    off_dialect_raw_path, stop_values, str_field, u32_field, value_as_string,
 };
 use crate::ir::{
     IrCache, IrDocumentSource, IrItem, IrPart, IrRequest, IrSampling, IrTool, IrToolChoice,
@@ -216,7 +216,14 @@ fn decode_content_part(block: &Value) -> Option<IrPart> {
             .get("text")
             .and_then(Value::as_str)
             .map(|t| IrPart::Text(t.to_string())),
-        "image" => decode_image(block).or_else(|| messages_file_image(block)),
+        "image" => decode_image(block)
+            .or_else(|| messages_file_image(block))
+            .or_else(|| {
+                Some(IrPart::Raw {
+                    type_name: "image".into(),
+                    raw: block.clone(),
+                })
+            }),
         "document" => decode_document(block).or_else(|| {
             Some(IrPart::Raw {
                 type_name: "document".into(),
@@ -253,6 +260,14 @@ fn messages_file_image(block: &Value) -> Option<IrPart> {
     })
 }
 
+fn labeled_media_type(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|media_type| !media_type.is_empty())
+        .map(str::to_string)
+}
+
 fn decode_image(block: &Value) -> Option<IrPart> {
     let source = block.get("source")?;
     match source.get("type").and_then(Value::as_str) {
@@ -262,10 +277,13 @@ fn decode_image(block: &Value) -> Option<IrPart> {
             bucket_owner: None,
             file_id: None,
         }),
-        Some("base64") => Some(IrPart::ImageBase64 {
-            media_type: str_field(source, "media_type").unwrap_or_else(|| "image/png".into()),
-            data: str_field(source, "data").unwrap_or_default(),
-        }),
+        Some("base64") => {
+            let media_type = labeled_media_type(source.get("media_type"))?;
+            Some(IrPart::ImageBase64 {
+                media_type,
+                data: str_field(source, "data").unwrap_or_default(),
+            })
+        }
         _ => str_field(source, "url").map(|url| IrPart::ImageUrl {
             url,
             detail: None,
@@ -304,12 +322,14 @@ fn decode_document(block: &Value) -> Option<IrPart> {
             }
         }
     };
-    let media_type = if !media_type.is_empty() {
-        media_type
+    let media_type = if !media_type.trim().is_empty() {
+        media_type.trim().to_string()
     } else if matches!(src, IrDocumentSource::Text(_)) {
         "text/plain".into()
+    } else if matches!(src, IrDocumentSource::Base64(_)) {
+        return None;
     } else {
-        "application/pdf".into()
+        String::new()
     };
     Some(IrPart::Document {
         source: src,
@@ -1183,17 +1203,19 @@ fn encode_part(part: &IrPart, report: &mut LossReport) -> Option<Value> {
                 return None;
             }
             super::note_dropped_image_detail(detail.as_deref(), "messages", report);
-            // Chat keeps a data URL on ImageUrl so `detail` survives.
-            // Messages still wants the bytes, not a data: URL source.
+            // A data URL with a mime is bytes. A blank mime has no type to
+            // write, so the original URL stays. Guessing one is wrong.
             if let Some((media_type, data)) = super::split_data_url(url) {
                 if data.trim().is_empty() {
                     report.record("part.image", LossAction::Drop, "image data is empty");
                     return None;
                 }
-                return Some(json!({
-                    "type": "image",
-                    "source": {"type": "base64", "media_type": media_type, "data": data}
-                }));
+                if !media_type.trim().is_empty() {
+                    return Some(json!({
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": media_type, "data": data}
+                    }));
+                }
             }
             Some(json!({
                 "type": "image",
@@ -1204,6 +1226,9 @@ fn encode_part(part: &IrPart, report: &mut LossReport) -> Option<Value> {
             if data.trim().is_empty() {
                 report.record("part.image", LossAction::Drop, "image data is empty");
                 None
+            } else if media_type.trim().is_empty() {
+                report.record("part.image", LossAction::Drop, "media_type is missing");
+                None
             } else {
                 Some(json!({
                     "type": "image",
@@ -1213,9 +1238,15 @@ fn encode_part(part: &IrPart, report: &mut LossReport) -> Option<Value> {
         }
         IrPart::Document {
             source: IrDocumentSource::Base64(data),
+            media_type,
             ..
-        } if data.trim().is_empty() => {
-            report.record("part.document", LossAction::Drop, "document data is empty");
+        } if data.trim().is_empty() || media_type.trim().is_empty() => {
+            let detail = if data.trim().is_empty() {
+                "document data is empty"
+            } else {
+                "media_type is missing"
+            };
+            report.record("part.document", LossAction::Drop, detail);
             None
         }
         IrPart::Document {
@@ -1286,7 +1317,14 @@ fn encode_part(part: &IrPart, report: &mut LossReport) -> Option<Value> {
                     }
                 }));
             }
-            if messages_raw_passthrough(raw) {
+            if foreign_media_for_messages(raw) {
+                report.record(
+                    "part.raw",
+                    LossAction::Drop,
+                    "media part is not Messages-shaped",
+                );
+                None
+            } else if messages_raw_passthrough(raw) {
                 Some(raw.clone())
             } else {
                 report.record(
@@ -1308,11 +1346,7 @@ fn encode_document(source: &IrDocumentSource, media_type: &str, name: Option<&st
     block["source"] = match source {
         IrDocumentSource::Base64(data) => json!({
             "type": "base64",
-            "media_type": if media_type.is_empty() {
-                "application/pdf"
-            } else {
-                media_type
-            },
+            "media_type": media_type,
             "data": data
         }),
         IrDocumentSource::Text(data) => json!({

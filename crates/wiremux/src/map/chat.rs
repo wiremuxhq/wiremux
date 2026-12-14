@@ -203,6 +203,7 @@ fn decode_part(part: &Value) -> Option<IrPart> {
             // stay on the image URL, because base64 parts have no detail.
             if detail.is_none()
                 && let Some((media_type, data)) = super::split_data_url(&url)
+                && !media_type.trim().is_empty()
             {
                 Some(IrPart::ImageBase64 {
                     media_type: media_type.to_string(),
@@ -672,6 +673,14 @@ fn encode_messages(ir: &IrRequest, report: &mut LossReport) -> Value {
                     ) || super::function_response_image(visible).is_some()
                     {
                         report.record(format!("items[{idx}].image"), LossAction::Drop, "no slot");
+                    } else if let IrPart::Raw { raw, .. } = visible
+                        && super::chat_file_raw(raw)
+                    {
+                        report.record(
+                            format!("items[{idx}].part"),
+                            LossAction::Drop,
+                            "tool result file has no slot",
+                        );
                     } else if matches!(visible, IrPart::Document { .. })
                         || matches!(
                             visible,
@@ -947,8 +956,15 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Value {
                     report.record("part.audio", LossAction::Drop, "audio data is empty");
                     false
                 }
-                IrPart::ImageBase64 { data, .. } if data.trim().is_empty() => {
-                    report.record("part.image", LossAction::Drop, "image data is empty");
+                IrPart::ImageBase64 { data, media_type }
+                    if data.trim().is_empty() || media_type.trim().is_empty() =>
+                {
+                    let detail = if data.trim().is_empty() {
+                        "image data is empty"
+                    } else {
+                        "media_type is missing"
+                    };
+                    report.record("part.image", LossAction::Drop, detail);
                     false
                 }
                 IrPart::ImageUrl { url, .. }
@@ -998,19 +1014,31 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Value {
                         true
                     }
                     None => {
-                        report.record(
-                            "part.raw",
-                            LossAction::Drop,
-                            "raw part has no Chat Completions slot",
-                        );
-                        false
+                        if let IrPart::Raw { raw, .. } = part
+                            && super::chat_file_raw(raw)
+                        {
+                            true
+                        } else {
+                            report.record(
+                                "part.raw",
+                                LossAction::Drop,
+                                "raw part has no Chat Completions slot",
+                            );
+                            false
+                        }
                     }
                 },
                 IrPart::Document {
                     source: IrDocumentSource::Base64(data),
+                    media_type,
                     ..
-                } if data.trim().is_empty() => {
-                    report.record("part.document", LossAction::Drop, "document data is empty");
+                } if data.trim().is_empty() || media_type.trim().is_empty() => {
+                    let detail = if data.trim().is_empty() {
+                        "document data is empty"
+                    } else {
+                        "media_type is missing"
+                    };
+                    report.record("part.document", LossAction::Drop, detail);
                     false
                 }
                 IrPart::Document {
@@ -1075,6 +1103,7 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Value {
                         "type": "input_audio",
                         "input_audio": { "data": data, "format": format }
                     }),
+                    IrPart::Raw { raw, .. } if super::chat_file_raw(raw) => raw.clone(),
                     IrPart::Raw { .. } => {
                         match super::plain_media_part(part).expect("media hint") {
                             IrPart::ImageBase64 { media_type, data } => json!({
@@ -1150,11 +1179,6 @@ fn encode_document(
     match source {
         IrDocumentSource::Text(data) => json!({"type": "text", "text": data}),
         IrDocumentSource::Base64(data) => {
-            let media_type = if media_type.is_empty() {
-                "application/pdf"
-            } else {
-                media_type
-            };
             json!({
                 "type": "file",
                 "file": {

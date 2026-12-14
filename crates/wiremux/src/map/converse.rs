@@ -422,7 +422,12 @@ fn decode_part(block: &Value) -> Option<IrPart> {
 }
 
 fn decode_document(doc: &Value) -> Option<IrPart> {
-    let format = str_field(doc, "format").unwrap_or_else(|| "pdf".into());
+    let Some(format) = str_field(doc, "format").filter(|format| !format.trim().is_empty()) else {
+        return Some(IrPart::Raw {
+            type_name: "document".into(),
+            raw: doc.clone(),
+        });
+    };
     let name = str_field(doc, "name").filter(|s| !s.is_empty());
     let source = doc.get("source")?;
     let src = if let Some(bytes) = str_field(source, "bytes") {
@@ -454,7 +459,12 @@ fn decode_document(doc: &Value) -> Option<IrPart> {
 }
 
 fn decode_image(image: &Value) -> Option<IrPart> {
-    let format = str_field(image, "format").unwrap_or_else(|| "png".into());
+    let Some(format) = str_field(image, "format").filter(|format| !format.trim().is_empty()) else {
+        return Some(IrPart::Raw {
+            type_name: "image".into(),
+            raw: image.clone(),
+        });
+    };
     let media_type = super::media_type_from_converse_image_format(&format);
     let source = image.get("source")?;
     if let Some(bytes) = str_field(source, "bytes") {
@@ -960,10 +970,12 @@ fn encode_items(
                             | IrPart::Document { .. }
                     ) || matches!(
                         part,
-                        IrPart::Raw { type_name, .. }
-                            if type_name == "video"
+                        IrPart::Raw { type_name, raw }
+                            if (type_name == "video"
                                 || type_name == "searchResult"
-                                || type_name == "json"
+                                || type_name == "json")
+                                || (matches!(type_name.as_str(), "image" | "document")
+                                    && converse_native_media(raw))
                     ) || super::function_response_image(part).is_some()
                 });
                 let ordered_text = parts.iter().any(|part| {
@@ -1036,6 +1048,16 @@ fn encode_items(
                             ) {
                                 content.push(block);
                             }
+                        }
+                        IrPart::Raw { type_name, raw }
+                            if type_name == "image" && converse_native_media(raw) =>
+                        {
+                            content.push(json!({ "image": raw }));
+                        }
+                        IrPart::Raw { type_name, raw }
+                            if type_name == "document" && converse_native_media(raw) =>
+                        {
+                            content.push(json!({ "document": raw }));
                         }
                         IrPart::Raw { type_name, raw }
                             if type_name == "video" && raw.is_object() =>
@@ -1170,6 +1192,13 @@ fn last_user_has_tool_result(messages: &[Value]) -> bool {
         .is_some_and(|arr| arr.iter().any(|b| b.get("toolResult").is_some()))
 }
 
+/// Inner image or document object stored by Converse decode. Messages and
+/// Responses parts carry `type` and must take the raw-part loss instead.
+fn converse_native_media(raw: &Value) -> bool {
+    raw.as_object().is_some_and(|obj| !obj.contains_key("type"))
+        && raw.pointer("/source/type").is_none()
+}
+
 fn encode_part(part: &IrPart, report: &mut LossReport) -> Option<Value> {
     if let IrPart::PromptCacheBreakpoint { inner, mode } = part {
         let encoded = encode_part(inner, report);
@@ -1229,6 +1258,12 @@ fn encode_part(part: &IrPart, report: &mut LossReport) -> Option<Value> {
             encode_image_url(url, bucket_owner.as_deref(), report)
         }
         IrPart::ImageBase64 { media_type, data } => encode_image_bytes(media_type, data, report),
+        IrPart::Raw { type_name, raw } if type_name == "image" && converse_native_media(raw) => {
+            Some(json!({ "image": raw }))
+        }
+        IrPart::Raw { type_name, raw } if type_name == "document" && converse_native_media(raw) => {
+            Some(json!({ "document": raw }))
+        }
         IrPart::Raw { type_name, raw } if type_name == "video" && raw.is_object() => {
             Some(json!({ "video": raw }))
         }
