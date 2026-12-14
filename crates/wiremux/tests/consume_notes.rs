@@ -131,8 +131,12 @@ fn consume_notes_do_not_claim_consume_is_unstarted() {
             && notes.contains("part.thinking")
             && notes.contains("sampling.max_reasoning_tokens")
             && notes.contains("thinking.budget_tokens")
+            && notes.contains("thinking.type` adaptive")
+            && notes.contains("Opus 4.7")
+            && notes.contains("digits after `gemini-` are exactly `2`")
             && notes.contains("reasoning.summary=auto")
             && notes.contains("thinkingLevel")
+            && notes.contains("Gemini 2.x drops the level")
             && notes.contains("Chat Completions and Responses emit `store`")
             && notes.contains("`openrouter-codex` refuses `store`"),
         "thinking / LossReport table must exist for adapters"
