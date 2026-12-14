@@ -461,6 +461,7 @@ pub(super) fn encode_complete(events: &[IrStreamEvent]) -> Result<Value, MapErro
 
 /// Bedrock `__type` and `message`, or an OpenAI `error` when the body
 /// has no `output`, `stopReason`, or Converse stream frame.
+/// An `error` object with no message and no usable code is `vendor error`.
 pub(crate) fn complete_exception_detail(value: &Value) -> Option<String> {
     if converse_has_completion(value) {
         return None;
@@ -593,10 +594,8 @@ fn openai_error_detail(value: &Value) -> Option<String> {
     if let Some(text) = crate::completion::json_string_error(value) {
         return Some(text.to_string());
     }
-    value
-        .get("error")
-        .filter(|err| err.is_object())
-        .and_then(crate::completion::error_object_detail)
+    let err = value.get("error").filter(|err| err.is_object())?;
+    Some(crate::completion::error_object_detail(err).unwrap_or_else(|| "vendor error".to_string()))
 }
 
 pub(super) fn decode_complete(value: &Value) -> Result<Vec<IrStreamEvent>, MapError> {

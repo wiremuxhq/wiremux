@@ -2159,9 +2159,10 @@ fn gemini_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String> {
     {
         return Some(detail);
     }
-    // A candidate list with no visible payload stays on the decode path
-    // when the error object has nothing to say. blockReason is the
-    // failure only when that list is missing or empty.
+    // A non-empty candidate list stays on the decode path when the error
+    // object has nothing to say. blockReason wins when that list is
+    // missing or empty. An error object with no message is still a
+    // failure in that same case.
     if value
         .get("candidates")
         .and_then(serde_json::Value::as_array)
@@ -2169,7 +2170,13 @@ fn gemini_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String> {
     {
         return None;
     }
-    gemini_block_detail(&value)
+    if let Some(detail) = gemini_block_detail(&value) {
+        return Some(detail);
+    }
+    if value.get("error").is_some_and(serde_json::Value::is_object) {
+        return Some("vendor error".to_string());
+    }
+    None
 }
 
 fn gemini_block_detail(value: &serde_json::Value) -> Option<String> {
@@ -2374,6 +2381,53 @@ mod tests {
             "a completion stays on the map path"
         );
         assert!(converse_complete_vendor_failure(Wire::ChatCompletions, body).is_none());
+    }
+
+    #[test]
+    fn converse_error_object_without_detail_is_vendor_error() {
+        assert_eq!(
+            converse_complete_vendor_failure(Wire::Converse, br#"{"error":{}}"#).as_deref(),
+            Some("vendor error")
+        );
+        assert_eq!(
+            converse_complete_vendor_failure(Wire::Converse, br#"{"error":{"type":"error"}}"#)
+                .as_deref(),
+            Some("vendor error")
+        );
+        assert!(
+            converse_complete_vendor_failure(
+                Wire::Converse,
+                br#"{"stopReason":"end_turn","error":{}}"#,
+            )
+            .is_none(),
+            "stopReason stays a completion"
+        );
+    }
+
+    #[test]
+    fn gemini_complete_empty_error_object_is_vendor_error() {
+        assert_eq!(
+            gemini_complete_vendor_failure(Wire::Gemini, br#"{"error":{}}"#).as_deref(),
+            Some("vendor error")
+        );
+        assert_eq!(
+            gemini_complete_vendor_failure(Wire::Gemini, br#"{"candidates":[],"error":{}}"#)
+                .as_deref(),
+            Some("vendor error")
+        );
+        assert_eq!(
+            gemini_complete_vendor_failure(Wire::Gemini, br#"{"error":{"type":"error"}}"#)
+                .as_deref(),
+            Some("vendor error")
+        );
+        assert!(
+            gemini_complete_vendor_failure(
+                Wire::Gemini,
+                br#"{"candidates":[{"content":{"parts":[{"text":""}]}}],"error":{}}"#,
+            )
+            .is_none(),
+            "a non-empty candidate list with an empty error stays on the decode path"
+        );
     }
 
     fn count_profile(wire: &str, chat_path: Option<&str>) -> wiremux_auth::ResolvedProfile {

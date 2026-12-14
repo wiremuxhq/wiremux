@@ -2906,6 +2906,43 @@ wire = "messages"
     }
 
     #[test]
+    fn decode_response_rejects_empty_converse_error_object() {
+        let converse = crate::parse_profile_str(
+            r#"
+schema_version = 1
+id = "converse"
+wire = "converse"
+"#,
+        )
+        .expect("converse profile");
+        for body in [
+            br#"{"error":{}}"#.as_slice(),
+            br#"{"error":{"type":"error"}}"#.as_slice(),
+        ] {
+            let err =
+                decode_response(Wire::Converse, body, &converse).expect_err("empty converse error");
+            match err {
+                MapError::Invalid(text) => {
+                    assert!(text.contains("vendor error"), "{text}");
+                }
+                other => panic!("expected Invalid, got {other}"),
+            }
+        }
+        let kept = decode_response(
+            Wire::Converse,
+            br#"{"stopReason":"end_turn","error":{}}"#,
+            &converse,
+        )
+        .expect("stopReason stays a completion");
+        assert!(
+            kept.iter().any(
+                |ev| matches!(ev, IrStreamEvent::FinishReason { reason, .. } if reason == "stop")
+            ),
+            "{kept:?}"
+        );
+    }
+
+    #[test]
     fn decode_response_keeps_vendor_message_without_a_visible_leaf() {
         fn profile(wire: &str) -> ResolvedProfile {
             crate::parse_profile_str(&format!(
