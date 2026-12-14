@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.22](https://github.com/wiremuxhq/wiremux/compare/v0.11.21...v0.11.22) (2026-12-14)
+
+
+### Bug Fixes
+
+* count Converse reasoning tokens in outputTokens ([#816](https://github.com/wiremuxhq/wiremux/issues/816)) ([51b38ad](https://github.com/wiremuxhq/wiremux/commit/51b38ad52196ebb1dd93d3786e8e50b95cc88327))
+* keep a missing media type unlabeled ([#818](https://github.com/wiremuxhq/wiremux/issues/818)) ([731c457](https://github.com/wiremuxhq/wiremux/commit/731c457ea3b286ee7f040c3f39933edf84ed4a6d)), closes [#817](https://github.com/wiremuxhq/wiremux/issues/817)
+* keep Gemini inlineData without a mime type unlabeled ([#819](https://github.com/wiremuxhq/wiremux/issues/819)) ([c0bf84d](https://github.com/wiremuxhq/wiremux/commit/c0bf84df06c5c0c7dbefa6ba49825c6ce7c1288d))
+* omit the Gemini thinking control the model rejects ([#812](https://github.com/wiremuxhq/wiremux/issues/812)) ([8538146](https://github.com/wiremuxhq/wiremux/commit/8538146f7e4b6c3fd1cbd24665a141416260d007)), closes [#811](https://github.com/wiremuxhq/wiremux/issues/811)
+* reject empty error objects ([#815](https://github.com/wiremuxhq/wiremux/issues/815)) ([f08fca6](https://github.com/wiremuxhq/wiremux/commit/f08fca67b1a03478c9a8e63294d5aac6edf6dc18))
+* reject vendor error shells and model-specific thinking ([#814](https://github.com/wiremuxhq/wiremux/issues/814)) ([8cc7088](https://github.com/wiremuxhq/wiremux/commit/8cc708827a7f3be765331564894b1b39a93dda12))
+
 ## [0.11.21](https://github.com/wiremuxhq/wiremux/compare/v0.11.20...v0.11.21) (2026-12-13)
 
 
