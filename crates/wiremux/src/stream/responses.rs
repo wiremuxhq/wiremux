@@ -58,6 +58,8 @@ pub(super) fn failure_detail(value: &Value) -> Option<String> {
 ///
 /// The object may sit on the frame or under `response`. A nested
 /// `response.error` is the shape `response.failed` already reads.
+/// An object with no detail is `vendor error` when the gateway checks
+/// do not apply, including the body wrapped under `response`.
 fn reject_bare_responses_error(value: &Value) -> Result<(), MapError> {
     if responses_frame_has_visible_body(value) {
         return Ok(());
@@ -73,6 +75,15 @@ fn reject_bare_responses_error(value: &Value) -> Result<(), MapError> {
         return Err(MapError::Invalid(detail));
     }
     if let Some(detail) = failure_detail(value) {
+        return Err(MapError::Invalid(detail));
+    }
+    // `type: response.*` is the event name, on the frame or on a body the
+    // complete decoder wrapped under `response`. It is not a Responses object.
+    if let Some(detail) = super::complete::responses_frame_gateway_error(value).or_else(|| {
+        value
+            .get("response")
+            .and_then(super::complete::responses_frame_gateway_error)
+    }) {
         return Err(MapError::Invalid(detail));
     }
     Ok(())
