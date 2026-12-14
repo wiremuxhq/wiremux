@@ -6187,6 +6187,71 @@ fn messages_encode_emits_thinking_adaptive_for_dated_and_bedrock_opus_4_8() {
 }
 
 #[test]
+fn messages_prefixed_leaf_follows_adaptive_family() {
+    for model in [
+        "claude-opus-4-7",
+        "sxs-claude-opus-4-7",
+        "sxs-claude-opus-4-7-20260101",
+        "xai/sxs-claude-opus-4-7",
+        "sxs-claude-sonnet-5",
+    ] {
+        let with_effort = model == "sxs-claude-opus-4-7";
+        let (body, report) = encode_messages_model(
+            model,
+            IrSampling::patch(|s| {
+                s.thinking_budget = Some(2048);
+                if with_effort {
+                    s.reasoning_effort = Some("high".into());
+                }
+            }),
+        );
+        assert_eq!(
+            body.get("thinking"),
+            Some(&serde_json::json!({"type": "adaptive"})),
+            "{model} must send adaptive with no budget, got {body}"
+        );
+        assert!(
+            body.pointer("/thinking/budget_tokens").is_none(),
+            "{model} must not write budget_tokens, got {body}"
+        );
+        assert_eq!(
+            loss_detail(&report, "sampling.thinking_budget"),
+            vec!["model rejects thinking.type enabled"],
+            "{model} must drop thinking_budget, got {report:?}"
+        );
+        if with_effort {
+            assert_eq!(
+                body.pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("high"),
+                "{model} must keep effort beside adaptive thinking, got {body}"
+            );
+        }
+    }
+    for model in [
+        "claude-opus-4-70",
+        "sxs-claude-opus-4-70",
+        "myclaude-opus-4-7",
+        "sxs-claude-fable-5-1",
+    ] {
+        let (body, _) = encode_messages_model(
+            model,
+            IrSampling::patch(|s| {
+                s.thinking_budget = Some(2048);
+            }),
+        );
+        assert_eq!(
+            body.get("thinking"),
+            Some(&serde_json::json!({
+                "type": "enabled",
+                "budget_tokens": 2048
+            })),
+            "{model} must keep an enabled budget, got {body}"
+        );
+    }
+}
+
+#[test]
 fn messages_encode_emits_thinking_enabled_on_opus_4_5_with_effort() {
     let (body, report) = encode_messages_model(
         "claude-opus-4-5",
@@ -6838,6 +6903,79 @@ fn gemini_2_5_keeps_budget_and_omits_level() {
             "{model} {report:?}"
         );
     }
+}
+
+#[test]
+fn gemini_prefixed_leaf_keeps_generation_2_budget() {
+    let both = IrSampling::patch(|s| {
+        s.thinking_budget = Some(2048);
+        s.max_reasoning_tokens = Some(2048);
+        s.reasoning_effort = Some("high".into());
+        s.include_thoughts = Some(true);
+    });
+    for model in [
+        "sxs-gemini-2.5-flash",
+        "google/sxs-gemini-2.5-flash",
+        "foo-gemini-2",
+        "sxs-gemini-2.5-flash:tuned",
+    ] {
+        let (body, report) = encode_gemini(model, both.clone());
+        let tc = thinking_config_of(&body).expect("thinkingConfig");
+        assert_eq!(
+            tc.get("thinkingBudget"),
+            Some(&serde_json::json!(2048)),
+            "{model} {body}"
+        );
+        assert_eq!(
+            tc.get("includeThoughts"),
+            Some(&Value::Bool(true)),
+            "{model} {body}"
+        );
+        assert!(tc.get("thinkingLevel").is_none(), "{model} {body}");
+        assert_eq!(
+            loss_detail(&report, "sampling.reasoning_effort"),
+            vec![THINKING_BUDGET_ONLY],
+            "{model} {report:?}"
+        );
+        assert_thinking_keys_exclusive(&body, model);
+    }
+    for model in [
+        "sxs-gemini-3-pro",
+        "sxs-gemini-20-flash",
+        "mygemini-2.5-flash",
+    ] {
+        let (body, report) = encode_gemini(model, both.clone());
+        let tc = thinking_config_of(&body).expect("thinkingConfig");
+        assert_eq!(
+            tc.get("thinkingLevel").and_then(Value::as_str),
+            Some("high"),
+            "{model} {body}"
+        );
+        assert!(tc.get("thinkingBudget").is_none(), "{model} {body}");
+        assert_eq!(
+            loss_detail(&report, "sampling.thinking_budget"),
+            vec![THINKING_PAIR],
+            "{model} {report:?}"
+        );
+        assert_thinking_keys_exclusive(&body, model);
+    }
+    let (body, report) = encode_gemini(
+        "sxs-gemini-3-pro",
+        IrSampling::patch(|s| {
+            s.thinking_budget = Some(2048);
+        }),
+    );
+    let tc = thinking_config_of(&body).expect("thinkingConfig");
+    assert_eq!(
+        tc.get("thinkingBudget"),
+        Some(&serde_json::json!(2048)),
+        "{body}"
+    );
+    assert!(tc.get("thinkingLevel").is_none(), "{body}");
+    assert!(
+        loss_detail(&report, "sampling.thinking_budget").is_empty(),
+        "{report:?}"
+    );
 }
 
 #[test]
@@ -9711,12 +9849,30 @@ fn dest_chat_parallel_tool_calls_false_reaches_messages() {
 }
 
 fn messages_tool_choice(model: &str, choice: IrToolChoice) -> (Value, LossReport) {
+    messages_tool_choice_with_tools(model, choice, Vec::new())
+}
+
+fn lookup_tool() -> IrTool {
+    IrTool::Function {
+        name: "lookup".into(),
+        description: String::new(),
+        parameters: serde_json::json!({"type": "object", "properties": {}}),
+        strict: None,
+    }
+}
+
+fn messages_tool_choice_with_tools(
+    model: &str,
+    choice: IrToolChoice,
+    tools: Vec<IrTool>,
+) -> (Value, LossReport) {
     let ir = IrRequest::new(
         model,
         vec![IrItem::User {
             parts: vec![IrPart::Text("hi".into())],
         }],
     )
+    .with_tools(tools)
     .with_sampling(IrSampling::patch(|s| {
         s.max_tokens = Some(16);
         s.tool_choice = choice;
@@ -9808,6 +9964,56 @@ fn messages_required_tool_on_opus_55_becomes_auto() {
         "required must become auto with no name, got {body}"
     );
     assert!(model_forces_tool_auto(&report), "{report:?}");
+}
+
+#[test]
+fn messages_prefixed_leaf_follows_forced_tool_family() {
+    let families = [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5-1",
+        "claude-mythos-5-1",
+    ];
+    for family in families {
+        for model in [family.to_string(), format!("sxs-{family}")] {
+            let (body, report) = messages_tool_choice_with_tools(
+                &model,
+                IrToolChoice::Required,
+                vec![lookup_tool()],
+            );
+            assert_eq!(
+                body.pointer("/tools/0/name").and_then(Value::as_str),
+                Some("lookup"),
+                "{model} must carry the lookup tool, got {body}"
+            );
+            assert_eq!(
+                body.pointer("/tool_choice/type").and_then(Value::as_str),
+                Some("auto"),
+                "{model} must send auto, got {body}"
+            );
+            assert!(
+                model_forces_tool_auto(&report),
+                "{model} must degrade tool_choice, got {report:?}"
+            );
+        }
+    }
+    for model in [
+        "sxs-claude-opus-4-7",
+        "sxs-claude-opus-5",
+        "myclaude-opus-5-5",
+    ] {
+        let (body, report) =
+            messages_tool_choice_with_tools(model, IrToolChoice::Required, vec![lookup_tool()]);
+        assert_eq!(
+            body.pointer("/tool_choice/type").and_then(Value::as_str),
+            Some("any"),
+            "{model} must keep type any, got {body}"
+        );
+        assert!(
+            !model_forces_tool_auto(&report),
+            "{model} must keep the forced tool, got {report:?}"
+        );
+    }
 }
 
 #[test]
@@ -12331,6 +12537,78 @@ fn chat_encode_o10_does_not_use_max_completion_tokens() {
 }
 
 #[test]
+fn chat_prefixed_leaf_keeps_stop_exclusion_and_max_completion() {
+    let (body, report) = encode_chat_sampling(
+        "sxs-o3-mini",
+        IrSampling::patch(|s| {
+            s.max_tokens = Some(64);
+            s.temperature = Some(0.2);
+            s.top_p = Some(0.9);
+            s.stop = vec!["END".into()];
+        }),
+    );
+    assert_eq!(
+        body.get("max_completion_tokens").and_then(Value::as_u64),
+        Some(64),
+        "{body}"
+    );
+    assert!(body.get("max_tokens").is_none(), "{body}");
+    assert!(body.get("temperature").is_none(), "{body}");
+    assert!(body.get("top_p").is_none(), "{body}");
+    assert_eq!(
+        body.get("stop"),
+        Some(&serde_json::json!(["END"])),
+        "{body}"
+    );
+    assert!(loss_dropped(&report, "sampling.temperature"), "{report:?}");
+    assert!(loss_dropped(&report, "sampling.top_p"), "{report:?}");
+    assert!(!loss_dropped(&report, "sampling.stop"), "{report:?}");
+
+    for model in ["sxs-o3-mini-2025-01-31", "XAI/SXS-o3-mini"] {
+        let (body, _) = encode_chat_sampling(
+            model,
+            IrSampling::patch(|s| {
+                s.max_tokens = Some(64);
+                s.stop = vec!["END".into()];
+            }),
+        );
+        assert_eq!(
+            body.get("max_completion_tokens").and_then(Value::as_u64),
+            Some(64),
+            "{model} {body}"
+        );
+        assert_eq!(
+            body.get("stop"),
+            Some(&serde_json::json!(["END"])),
+            "{model} {body}"
+        );
+    }
+
+    for model in ["sxs-o3", "sxs-o4-mini"] {
+        let (body, report) = encode_chat_sampling(
+            model,
+            IrSampling::patch(|s| {
+                s.max_tokens = Some(64);
+                s.stop = vec!["END".into()];
+            }),
+        );
+        assert_eq!(
+            body.get("max_completion_tokens").and_then(Value::as_u64),
+            Some(64),
+            "{model} {body}"
+        );
+        assert!(
+            body.get("stop").is_none(),
+            "{model} must omit stop, got {body}"
+        );
+        assert!(loss_dropped(&report, "sampling.stop"), "{model} {report:?}");
+    }
+
+    assert_chat_classic_max_tokens("o30");
+    assert_chat_classic_max_tokens("sxs-o30");
+}
+
+#[test]
 fn chat_decode_reads_max_completion_tokens() {
     let req = br#"{
         "model": "o3-mini",
@@ -12733,6 +13011,182 @@ fn responses_gpt5_2_none_keeps_temperature() {
     );
     assert_approx_number(&body, "temperature", 0.2);
     assert_sampling_not_dropped(&report, "sampling.temperature");
+}
+
+#[test]
+fn prefixed_gpt5_keeps_51_effort_rule() {
+    assert_chat_max_completion("sxs-gpt-5");
+    let (body, report) = encode_chat_sampling(
+        "sxs-gpt-5",
+        IrSampling::patch(|s| {
+            s.logprobs = Some(true);
+            s.top_logprobs = Some(2);
+        }),
+    );
+    assert!(body.get("logprobs").is_none(), "{body}");
+    assert!(body.get("top_logprobs").is_none(), "{body}");
+    assert!(loss_dropped(&report, "sampling.logprobs"), "{report:?}");
+    assert!(loss_dropped(&report, "sampling.top_logprobs"), "{report:?}");
+    let (body, report) = encode_responses_sampling(
+        "sxs-gpt-5",
+        IrSampling::patch(|s| {
+            s.temperature = Some(0.2);
+            s.top_p = Some(0.9);
+        }),
+    );
+    assert!(body.get("temperature").is_none(), "{body}");
+    assert!(body.get("top_p").is_none(), "{body}");
+    assert!(loss_dropped(&report, "sampling.temperature"), "{report:?}");
+    assert!(loss_dropped(&report, "sampling.top_p"), "{report:?}");
+
+    assert_chat_max_completion("sxs-gpt-5.1");
+    let (body, report) = encode_chat_sampling(
+        "sxs-gpt-5.1",
+        IrSampling::patch(|s| {
+            s.logprobs = Some(true);
+            s.top_logprobs = Some(2);
+        }),
+    );
+    assert_eq!(
+        body.get("logprobs").and_then(Value::as_bool),
+        Some(true),
+        "{body}"
+    );
+    assert_eq!(
+        body.get("top_logprobs").and_then(Value::as_u64),
+        Some(2),
+        "{body}"
+    );
+    assert_sampling_not_dropped(&report, "sampling.logprobs");
+    assert_sampling_not_dropped(&report, "sampling.top_logprobs");
+    let (body, report) = encode_responses_sampling(
+        "sxs-gpt-5.1",
+        IrSampling::patch(|s| {
+            s.temperature = Some(0.2);
+            s.top_p = Some(0.9);
+        }),
+    );
+    assert_approx_number(&body, "temperature", 0.2);
+    assert_approx_number(&body, "top_p", 0.9);
+    assert_sampling_not_dropped(&report, "sampling.temperature");
+    assert_sampling_not_dropped(&report, "sampling.top_p");
+
+    let (body, report) = encode_chat_sampling(
+        "sxs-gpt-5.1",
+        IrSampling::patch(|s| {
+            s.max_tokens = Some(64);
+            s.temperature = Some(0.2);
+            s.reasoning_effort = Some("none".into());
+            s.logprobs = Some(true);
+            s.top_logprobs = Some(2);
+        }),
+    );
+    assert!(
+        body.get("temperature").is_none(),
+        "effort none still drops Chat temperature, got {body}"
+    );
+    assert_eq!(
+        body.get("max_completion_tokens").and_then(Value::as_u64),
+        Some(64),
+        "{body}"
+    );
+    assert_eq!(
+        body.get("logprobs").and_then(Value::as_bool),
+        Some(true),
+        "{body}"
+    );
+    assert_eq!(
+        body.get("top_logprobs").and_then(Value::as_u64),
+        Some(2),
+        "{body}"
+    );
+    assert_sampling_not_dropped(&report, "sampling.logprobs");
+    let (body, report) = encode_responses_sampling(
+        "sxs-gpt-5.1",
+        IrSampling::patch(|s| {
+            s.reasoning_effort = Some("none".into());
+            s.temperature = Some(0.2);
+            s.top_p = Some(0.9);
+        }),
+    );
+    assert_approx_number(&body, "temperature", 0.2);
+    assert_approx_number(&body, "top_p", 0.9);
+    assert_sampling_not_dropped(&report, "sampling.temperature");
+
+    let (body, report) = encode_chat_sampling(
+        "sxs-gpt-5.1",
+        IrSampling::patch(|s| {
+            s.temperature = Some(0.2);
+            s.top_p = Some(0.9);
+            s.reasoning_effort = Some("high".into());
+            s.logprobs = Some(true);
+            s.top_logprobs = Some(2);
+        }),
+    );
+    assert!(body.get("temperature").is_none(), "{body}");
+    assert!(body.get("logprobs").is_none(), "{body}");
+    assert!(body.get("top_logprobs").is_none(), "{body}");
+    assert!(loss_dropped(&report, "sampling.logprobs"), "{report:?}");
+    assert!(loss_dropped(&report, "sampling.top_logprobs"), "{report:?}");
+    let (body, report) = encode_responses_sampling(
+        "sxs-gpt-5.1",
+        IrSampling::patch(|s| {
+            s.reasoning_effort = Some("high".into());
+            s.temperature = Some(0.2);
+            s.top_p = Some(0.9);
+            s.top_logprobs = Some(2);
+        }),
+    );
+    assert!(body.get("temperature").is_none(), "{body}");
+    assert!(body.get("top_p").is_none(), "{body}");
+    assert!(body.get("top_logprobs").is_none(), "{body}");
+    assert!(loss_dropped(&report, "sampling.temperature"), "{report:?}");
+    assert!(loss_dropped(&report, "sampling.top_p"), "{report:?}");
+    assert!(loss_dropped(&report, "sampling.top_logprobs"), "{report:?}");
+
+    let (body, report) = encode_responses_sampling(
+        "gpt-5.1",
+        IrSampling::patch(|s| {
+            s.temperature = Some(0.2);
+            s.top_p = Some(0.9);
+        }),
+    );
+    assert_approx_number(&body, "temperature", 0.2);
+    assert_approx_number(&body, "top_p", 0.9);
+    assert_sampling_not_dropped(&report, "sampling.temperature");
+
+    for model in ["sxs-gpt-5-mini", "sxs-gpt-5-nano", "sxs-gpt-5.2"] {
+        let (body, report) = encode_chat_sampling(
+            model,
+            IrSampling::patch(|s| {
+                s.reasoning_effort = Some("high".into());
+                s.logprobs = Some(true);
+                s.top_logprobs = Some(2);
+            }),
+        );
+        assert!(body.get("logprobs").is_none(), "{model} {body}");
+        assert!(body.get("top_logprobs").is_none(), "{model} {body}");
+        assert!(
+            loss_dropped(&report, "sampling.logprobs"),
+            "{model} {report:?}"
+        );
+        let (body, report) = encode_responses_sampling(
+            model,
+            IrSampling::patch(|s| {
+                s.reasoning_effort = Some("high".into());
+                s.temperature = Some(0.2);
+                s.top_p = Some(0.9);
+                s.top_logprobs = Some(2);
+            }),
+        );
+        assert!(body.get("temperature").is_none(), "{model} {body}");
+        assert!(body.get("top_p").is_none(), "{model} {body}");
+        assert!(body.get("top_logprobs").is_none(), "{model} {body}");
+        assert!(
+            loss_dropped(&report, "sampling.temperature"),
+            "{model} {report:?}"
+        );
+    }
 }
 
 #[test]

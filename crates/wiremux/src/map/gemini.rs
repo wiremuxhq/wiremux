@@ -747,8 +747,15 @@ fn gemini_model_leaf(model: &str) -> &str {
 /// Gemini 2.x accepts `thinkingBudget` and rejects `thinkingLevel`.
 /// Gemini 3 and later accept a level. A budget sent alone on those
 /// models is deprecated, not a hard error, so it stays.
+///
+/// After the leaf split and the `:` suffix split, a `-` immediately
+/// before `gemini-` is still this test. The digits must be exactly `2`.
 fn gemini_thinking_budget_only(model: &str) -> bool {
     let id = gemini_model_leaf(model).to_ascii_lowercase();
+    super::model_id_matches_at_hyphen_boundary(&id, gemini_generation_is_2)
+}
+
+fn gemini_generation_is_2(id: &str) -> bool {
     let Some(rest) = id.strip_prefix("gemini-") else {
         return false;
     };
