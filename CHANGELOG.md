@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.23](https://github.com/wiremuxhq/wiremux/compare/v0.11.22...v0.11.23) (2026-12-14)
+
+
+### Bug Fixes
+
+* match a hyphen before a model family ([#823](https://github.com/wiremuxhq/wiremux/issues/823)) ([82dc0d9](https://github.com/wiremuxhq/wiremux/commit/82dc0d94e49650bd006750f038f3164634c94463))
+* reject a bare vendor error shell ([#825](https://github.com/wiremuxhq/wiremux/issues/825)) ([4ac75a7](https://github.com/wiremuxhq/wiremux/commit/4ac75a74ddc6c4298ee774d9c8568c0358a10060))
+
 ## [0.11.22](https://github.com/wiremuxhq/wiremux/compare/v0.11.21...v0.11.22) (2026-12-14)
 
 
