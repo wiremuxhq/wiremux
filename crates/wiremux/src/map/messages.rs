@@ -2286,6 +2286,11 @@ const MESSAGES_DEFAULT_THINKING_BUDGET: u32 = 10240;
 /// `budget_tokens` and `output_config.effort`. Opus 4.7, Opus 4.8, Opus 5,
 /// and Sonnet 5 reject `thinking.type` enabled, so they get `type` adaptive
 /// with no `budget_tokens`. The effort still goes to `output_config`.
+/// A dated suffix is the same family. A `-` immediately before the family
+/// is the same family (`sxs-claude-opus-4-7`). `claude-opus-4-70` is not
+/// `claude-opus-4-7`. `myclaude-opus-4-7` has no hyphen before `claude`
+/// and is not this family. `anthropic.` is stripped first, including one
+/// region label in front of it.
 fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut LossReport) {
     if let Some(native) = s.messages_thinking.as_ref().filter(|thinking| {
         thinking
@@ -2544,6 +2549,11 @@ const MODEL_REJECTS_ENABLED_THINKING: &str = "model rejects thinking.type enable
 
 /// Families that reject Messages `tool_choice` type `tool` and `any`.
 /// A dated suffix (`claude-opus-5-5-20260101`) is the same family.
+/// A `-` immediately before the family is the same family
+/// (`sxs-claude-opus-5-5`). `claude-opus-4-70` is not `claude-opus-4-7`.
+/// `myclaude-opus-4-7` has no hyphen before `claude` and is not this
+/// family. `anthropic.` is stripped first, including one region label
+/// in front of it.
 const FORCED_TOOL_REJECTING_FAMILIES: &[&str] = &[
     "claude-opus-5-5",
     "claude-sonnet-5-5",
@@ -2554,7 +2564,11 @@ const FORCED_TOOL_REJECTING_FAMILIES: &[&str] = &[
 /// Families that reject Messages `thinking.type` enabled and `budget_tokens`.
 /// Adaptive is the only thinking mode. `claude-opus-5` covers `claude-opus-5-5`.
 /// `claude-sonnet-5` covers `claude-sonnet-5-5`. A dated suffix
-/// (`claude-opus-4-8-20260101`) is the same family.
+/// (`claude-opus-4-8-20260101`) is the same family. A `-` immediately
+/// before the family is the same family (`sxs-claude-opus-4-7`).
+/// `claude-opus-4-70` is not `claude-opus-4-7`. `myclaude-opus-4-7` has
+/// no hyphen before `claude` and is not this family. `anthropic.` is
+/// stripped first, including one region label in front of it.
 const MANUAL_THINKING_REJECTING_FAMILIES: &[&str] = &[
     "claude-opus-4-7",
     "claude-opus-4-8",
@@ -2598,11 +2612,13 @@ fn messages_rejects_manual_thinking(model: &str) -> bool {
 
 fn messages_model_in_families(model: &str, families: &[&str]) -> bool {
     let stem = messages_model_stem(model);
-    families.iter().any(|family| {
-        stem == *family
-            || stem
-                .strip_prefix(family)
-                .is_some_and(|rest| rest.starts_with('-'))
+    super::model_id_matches_at_hyphen_boundary(&stem, |id| {
+        families.iter().any(|family| {
+            id == *family
+                || id
+                    .strip_prefix(family)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        })
     })
 }
 

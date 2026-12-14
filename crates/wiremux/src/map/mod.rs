@@ -1200,13 +1200,41 @@ fn decode_input_audio_part(part: &Value) -> Option<IrPart> {
     Some(IrPart::Audio { data, format })
 }
 
+/// `pred` is the gate's existing leaf test.
+///
+/// Also true when that test is true for a suffix that starts immediately
+/// after `-`. The helper does not allocate and does not case-fold.
+pub(crate) fn model_id_matches_at_hyphen_boundary(id: &str, pred: impl Fn(&str) -> bool) -> bool {
+    let mut rest = id;
+    loop {
+        if pred(rest) {
+            return true;
+        }
+        let Some((_, suffix)) = rest.split_once('-') else {
+            return false;
+        };
+        if suffix.is_empty() {
+            return false;
+        }
+        rest = suffix;
+    }
+}
+
 pub(crate) fn openai_model_leaf(model: &str) -> &str {
     model.rsplit('/').next().unwrap_or(model)
 }
 
 /// Chat Completions reference: stop is not supported on o3 and o4-mini.
+///
+/// The leaf test also applies to a suffix that starts after `-`.
+/// See [`model_id_matches_at_hyphen_boundary`]. `o3-mini` is not in
+/// this drop, including `sxs-o3-mini`.
 pub(crate) fn chat_stop_unsupported(model: &str) -> bool {
     let id = openai_model_leaf(model).to_ascii_lowercase();
+    model_id_matches_at_hyphen_boundary(&id, stop_unsupported_leaf)
+}
+
+fn stop_unsupported_leaf(id: &str) -> bool {
     let o3 = id == "o3" || (id.starts_with("o3-") && !id.starts_with("o3-mini"));
     let o4_mini = id == "o4-mini" || id.starts_with("o4-mini-");
     o3 || o4_mini
@@ -1215,8 +1243,15 @@ pub(crate) fn chat_stop_unsupported(model: &str) -> bool {
 /// Older gpt-5, gpt-5-mini, and gpt-5-nano always reject temperature,
 /// top_p, and logprobs. gpt-5.1 and gpt-5.2 reject them only when
 /// reasoning effort is set to something other than none.
+///
+/// The leaf test also applies to a suffix that starts after `-`.
+/// See [`model_id_matches_at_hyphen_boundary`].
 pub(crate) fn gpt5_sampling_params_rejected(model: &str, effort: Option<&str>) -> bool {
     let id = openai_model_leaf(model).to_ascii_lowercase();
+    model_id_matches_at_hyphen_boundary(&id, |leaf| gpt5_sampling_leaf_rejected(leaf, effort))
+}
+
+fn gpt5_sampling_leaf_rejected(id: &str, effort: Option<&str>) -> bool {
     let older = id == "gpt-5"
         || id.starts_with("gpt-5-20")
         || id == "gpt-5-mini"
@@ -1465,6 +1500,40 @@ fn convert_case(name: &str, sep: char) -> String {
 mod tests {
     use super::*;
     use wiremux_auth::Wire;
+
+    #[test]
+    fn model_id_matches_at_hyphen_boundary() {
+        let claude = |id: &str| {
+            id == "claude-opus-4-7"
+                || id
+                    .strip_prefix("claude-opus-4-7")
+                    .is_some_and(|rest| rest.starts_with('-'))
+        };
+        let o3 = |id: &str| id == "o3" || id.starts_with("o3-");
+        assert!(super::model_id_matches_at_hyphen_boundary(
+            "claude-opus-4-7",
+            claude
+        ));
+        assert!(super::model_id_matches_at_hyphen_boundary(
+            "sxs-claude-opus-4-7",
+            claude
+        ));
+        assert!(super::model_id_matches_at_hyphen_boundary("pre-sxs-o3", o3));
+        assert!(super::model_id_matches_at_hyphen_boundary("o3", o3));
+        assert!(!super::model_id_matches_at_hyphen_boundary(
+            "myclaude-opus-4-7",
+            claude
+        ));
+        assert!(!super::model_id_matches_at_hyphen_boundary(
+            "sxs-claude-opus-4-70",
+            claude
+        ));
+        assert!(!super::model_id_matches_at_hyphen_boundary("o30", o3));
+        assert!(!super::model_id_matches_at_hyphen_boundary("sxs-", |id| {
+            assert!(!id.is_empty(), "empty suffix is not a candidate");
+            false
+        }));
+    }
 
     #[test]
     fn decode_non_object_names_the_wire_and_json_kind() {

@@ -73,12 +73,19 @@ pub struct IrSampling {
     /// Host max output tokens.
     ///
     /// Chat Completions encode may write `max_completion_tokens` and omit
-    /// temperature (`LossReport`) for o1/o3/o4/gpt-5; decode accepts either key.
+    /// temperature (`LossReport`) for o1, o3, o4, and gpt-5. The leaf is
+    /// the segment after the last `/`. A `-` immediately before that
+    /// family is the same gate, so `sxs-o3-mini` and `xai/sxs-gpt-5.1`
+    /// follow the bare id. `o30` is not `o3`. Decode accepts either key.
     /// Chat omits logprobs for gpt-5, gpt-5-mini, and gpt-5-nano, and for
     /// gpt-5.1 and gpt-5.2 unless reasoning effort is none. Responses does
-    /// the same for temperature, top_p, and top_logprobs.
+    /// the same for temperature, top_p, and top_logprobs. A hyphen before
+    /// those gpt-5 ids is the same rule. gpt-5.1 is not the always-drop
+    /// rule.
     pub max_tokens: Option<u32>,
-    /// Chat omits stop for o3 and o4-mini.
+    /// Chat omits stop for o3 and o4-mini, including a `-` immediately
+    /// before that id on the leaf. `o3-mini` still sends stop, including
+    /// `sxs-o3-mini`.
     pub stop: Vec<String>,
     pub tool_choice: IrToolChoice,
     pub parallel_tool_calls: Option<bool>,
@@ -94,7 +101,11 @@ pub struct IrSampling {
     pub include_thoughts: Option<bool>,
     /// Gemini `thinkingConfig.thinkingBudget` (decode and encode).
     /// Gemini omits this when it also writes `thinkingLevel`. Gemini 2.x
-    /// is the exception: it keeps the budget and omits the level. A budget
+    /// is the exception: it keeps the budget and omits the level.
+    /// Generation 2 means the digits after `gemini-` are exactly `2`,
+    /// after the `/` leaf split and the `:` suffix split. A `-`
+    /// immediately before `gemini-` is still generation 2
+    /// (`sxs-gemini-2.5-flash`). `gemini-20-flash` is not. A budget
     /// with no level is still written, including on Gemini 3 and 4.
     /// Messages encode emits this as `thinking.budget_tokens` when
     /// `max_reasoning_tokens` is unset. Messages decode leaves this `None`
@@ -103,7 +114,8 @@ pub struct IrSampling {
     /// Dialect effort string (`low`, `high`, `xhigh`). Not a host enum.
     /// Gemini encode emits `thinkingConfig.thinkingLevel` and does not
     /// rewrite `xhigh`. That level omits `thinkingBudget`, except on
-    /// Gemini 2.x, which accepts a budget and not a level. Converse encode
+    /// Gemini 2.x, which accepts a budget and not a level, including when
+    /// `-` sits immediately before `gemini-`. Converse encode
     /// emits `outputConfig.effort` (`low`/`medium`/`high`/`xhigh`/`max`;
     /// `x-high` degrades to `xhigh`).
     pub reasoning_effort: Option<String>,
@@ -114,7 +126,8 @@ pub struct IrSampling {
     /// `thinking.budget_tokens`. Gemini encode emits it as
     /// `thinkingConfig.thinkingBudget` when `thinking_budget` is unset
     /// and no `thinkingLevel` is written. Gemini 2.x still uses it as
-    /// the budget when a level is also set. Chat Completions and
+    /// the budget when a level is also set, including when `-` sits
+    /// immediately before `gemini-`. Chat Completions and
     /// Responses have no emit slot.
     pub max_reasoning_tokens: Option<u32>,
     /// JSON schema for structured output when the dialect has a slot.
