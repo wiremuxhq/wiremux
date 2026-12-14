@@ -1813,10 +1813,16 @@ fn decode_messages_complete(value: &Value) -> Result<Vec<IrStreamEvent>, MapErro
         }
     }
     // An empty block is not a message. It must not hide a vendor error.
-    if out.is_empty()
-        && let Some(detail) = plain_error_detail(value)
-    {
-        return Err(MapError::Invalid(detail));
+    // `{"type":"error"}` has no error object and no visible content.
+    if out.is_empty() {
+        if let Some(detail) = plain_error_detail(value) {
+            return Err(MapError::Invalid(detail));
+        }
+        if value.get("type").and_then(Value::as_str) == Some("error")
+            && !value.get("error").is_some_and(Value::is_object)
+        {
+            return Err(MapError::Invalid("messages error".into()));
+        }
     }
     if let Some(text) = value
         .pointer("/stop_details/explanation")
@@ -2029,7 +2035,12 @@ fn decode_responses_complete(
         return Err(MapError::Invalid(detail));
     }
     let name = value.get("type").and_then(Value::as_str).unwrap_or("");
-    let (event, data) = if name == "response.completed" || name == "response.incomplete" {
+    // Keep the event name. Wrapping `response.failed` as
+    // `response.completed` hides a nested vendor error behind Done.
+    let (event, data) = if name == "response.completed"
+        || name == "response.incomplete"
+        || name == "response.failed"
+    {
         (name.to_string(), value.to_string())
     } else {
         let status = value.get("status").and_then(Value::as_str).unwrap_or("");
@@ -2790,6 +2801,106 @@ wire = "converse"
         assert!(
             kept.iter()
                 .any(|ev| matches!(ev, IrStreamEvent::TextDelta { text } if text == "Hi")),
+            "{kept:?}"
+        );
+    }
+
+    #[test]
+    fn messages_error_without_an_error_object_is_invalid() {
+        let messages = crate::parse_profile_str(
+            r#"
+schema_version = 1
+id = "messages"
+wire = "messages"
+"#,
+        )
+        .expect("messages profile");
+        let err = decode_response(Wire::Messages, br#"{"type":"error"}"#, &messages)
+            .expect_err("type error without an object");
+        match err {
+            MapError::Invalid(text) => {
+                assert!(text.contains("messages error"), "{text}");
+            }
+            other => panic!("expected Invalid, got {other}"),
+        }
+        let kept = decode_response(
+            Wire::Messages,
+            br#"{"type":"error","content":[{"type":"text","text":"Hi"}]}"#,
+            &messages,
+        )
+        .expect("visible text stays a completion");
+        assert!(
+            kept.iter()
+                .any(|ev| matches!(ev, IrStreamEvent::TextDelta { text } if text == "Hi")),
+            "{kept:?}"
+        );
+        let message = decode_response(
+            Wire::Messages,
+            br#"{"type":"message","content":[{"type":"text","text":"Hi"}]}"#,
+            &messages,
+        )
+        .expect("type message stays a completion");
+        assert!(
+            message
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::TextDelta { text } if text == "Hi")),
+            "{message:?}"
+        );
+        let typed = decode_response(
+            Wire::Messages,
+            br#"{"type":"error","error":{"type":"api_error","message":"model catalog unavailable"}}"#,
+            &messages,
+        )
+        .expect_err("error object keeps vendor text");
+        let text = typed.to_string();
+        assert!(
+            text.contains("model catalog unavailable") && !text.contains("messages error"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn response_failed_catalog_body_is_not_a_completed_response() {
+        let profile = responses_profile();
+        let body = br#"{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"model catalog unavailable"}}}"#;
+        let decoded = decode_response(Wire::Responses, body, &profile);
+        if let Ok(events) = &decoded {
+            let encoded = encode_response(Wire::Responses, events).expect("encode");
+            assert!(
+                !events.iter().any(|ev| matches!(ev, IrStreamEvent::Done)),
+                "response.failed must not decode as Done, events={events:?}"
+            );
+            assert_ne!(
+                encoded.get("status").and_then(Value::as_str),
+                Some("completed"),
+                "response.failed must not encode as status completed, body={encoded}"
+            );
+        }
+        let err = decoded.expect_err("response.failed catalog body");
+        match err {
+            MapError::Invalid(text) => {
+                assert!(
+                    text.contains("server_error: model catalog unavailable"),
+                    "{text}"
+                );
+            }
+            other => panic!("expected Invalid, got {other}"),
+        }
+
+        let kept = decode_response(
+            Wire::Responses,
+            br#"{"type":"response.failed","response":{"status":"failed","output":[{"type":"reasoning","id":"rs_1","encrypted_content":"enc-xyz"}],"error":{"message":"please wait"}}}"#,
+            &profile,
+        )
+        .expect("encrypted reasoning stays");
+        assert!(
+            kept.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::Protocol { item_type, payload }
+                    if item_type == "reasoning"
+                        && payload.get("encrypted_content").and_then(Value::as_str)
+                            == Some("enc-xyz")
+            )),
             "{kept:?}"
         );
     }

@@ -2219,7 +2219,11 @@ fn messages_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String>
     if value.get("type").and_then(serde_json::Value::as_str) != Some("error") && err.is_none() {
         return None;
     }
-    let err = err?;
+    // `{"type":"error"}` has no error object. An empty object still
+    // returns None from `vendor_error_detail`.
+    let Some(err) = err else {
+        return Some("messages error".to_string());
+    };
     vendor_error_detail(err)
 }
 
@@ -2785,6 +2789,53 @@ anthropic-beta = "context-1m-2025-08-07"
             )
             .is_none(),
             "content blocks stay a completion"
+        );
+    }
+
+    #[test]
+    fn messages_error_without_an_error_object_is_a_vendor_failure() {
+        assert_eq!(
+            messages_complete_vendor_failure(Wire::Messages, br#"{"type":"error"}"#).as_deref(),
+            Some("messages error")
+        );
+        assert!(
+            messages_complete_vendor_failure(
+                Wire::Messages,
+                br#"{"type":"message","content":[{"type":"text","text":"Hi"}]}"#,
+            )
+            .is_none(),
+            "a message body stays a completion"
+        );
+        assert!(
+            messages_complete_vendor_failure(
+                Wire::Messages,
+                br#"{"type":"error","content":[{"type":"text","text":"Hi"}]}"#,
+            )
+            .is_none(),
+            "visible text stays a completion"
+        );
+        assert_eq!(
+            messages_complete_vendor_failure(
+                Wire::Messages,
+                br#"{"type":"error","error":{"type":"api_error","message":"model catalog unavailable"}}"#,
+            )
+            .as_deref(),
+            Some("api_error: model catalog unavailable")
+        );
+        let mapped = super::cross_wire_vendor_failure(
+            Wire::ChatCompletions,
+            Wire::Messages,
+            false,
+            br#"{"type":"error"}"#,
+        )
+        .expect("type error is not an empty chat completion");
+        let value: serde_json::Value = serde_json::from_slice(&mapped).expect("json");
+        assert!(value.get("choices").is_none(), "{value}");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("messages error")),
+            "{value}"
         );
     }
 

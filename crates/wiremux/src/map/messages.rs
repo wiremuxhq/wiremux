@@ -2161,7 +2161,7 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     if let Some(stream) = s.stream {
         body["stream"] = json!(stream);
     }
-    encode_thinking(s, body, report);
+    encode_thinking(&ir.model, s, body, report);
     omit_sampling_rejected_by_thinking(s, body, report);
     omit_forced_tool_choice_rejected_by_model(&ir.model, body, report);
     if s.json_schema_strict.is_some() {
@@ -2249,8 +2249,10 @@ const MESSAGES_DEFAULT_THINKING_BUDGET: u32 = 10240;
 /// Messages `thinking`.
 ///
 /// `none` does not enable a budget. An effort string is not sent as both
-/// `budget_tokens` and `output_config.effort`.
-fn encode_thinking(s: &IrSampling, body: &mut Value, report: &mut LossReport) {
+/// `budget_tokens` and `output_config.effort`. Opus 4.7, Opus 4.8, Opus 5,
+/// and Sonnet 5 reject `thinking.type` enabled, so they get `type` adaptive
+/// with no `budget_tokens`. The effort still goes to `output_config`.
+fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut LossReport) {
     if let Some(native) = s.messages_thinking.as_ref().filter(|thinking| {
         thinking
             .get("type")
@@ -2353,6 +2355,39 @@ fn encode_thinking(s: &IrSampling, body: &mut Value, report: &mut LossReport) {
         || s.max_reasoning_tokens.is_some()
         || s.thinking_budget.is_some();
     if !want_enable {
+        return;
+    }
+
+    if messages_rejects_manual_thinking(model) {
+        body["thinking"] = json!({ "type": "adaptive" });
+        if s.include_thoughts == Some(true) {
+            report.record(
+                "sampling.include_thoughts",
+                LossAction::Preserve,
+                "messages thinking",
+            );
+        }
+        if s.max_reasoning_tokens.is_some() {
+            report.record(
+                "sampling.max_reasoning_tokens",
+                LossAction::Drop,
+                MODEL_REJECTS_ENABLED_THINKING,
+            );
+        }
+        if s.thinking_budget.is_some() {
+            report.record(
+                "sampling.thinking_budget",
+                LossAction::Drop,
+                MODEL_REJECTS_ENABLED_THINKING,
+            );
+        }
+        if effort.is_some() {
+            report.record(
+                "sampling.reasoning_effort",
+                LossAction::Preserve,
+                "messages output_config.effort",
+            );
+        }
         return;
     }
 
@@ -2470,6 +2505,9 @@ fn omit_sampling_rejected_by_thinking(s: &IrSampling, body: &mut Value, report: 
 /// Loss detail when a listed Claude family cannot take Messages `tool` or `any`.
 const MODEL_FORCES_TOOL_CHOICE_AUTO: &str = "model forces tool_choice auto";
 
+/// Loss detail when a listed Claude family cannot take `thinking.type` enabled.
+const MODEL_REJECTS_ENABLED_THINKING: &str = "model rejects thinking.type enabled";
+
 /// Families that reject Messages `tool_choice` type `tool` and `any`.
 /// A dated suffix (`claude-opus-5-5-20260101`) is the same family.
 const FORCED_TOOL_REJECTING_FAMILIES: &[&str] = &[
@@ -2477,6 +2515,17 @@ const FORCED_TOOL_REJECTING_FAMILIES: &[&str] = &[
     "claude-sonnet-5-5",
     "claude-fable-5-1",
     "claude-mythos-5-1",
+];
+
+/// Families that reject Messages `thinking.type` enabled and `budget_tokens`.
+/// Adaptive is the only thinking mode. `claude-opus-5` covers `claude-opus-5-5`.
+/// `claude-sonnet-5` covers `claude-sonnet-5-5`. A dated suffix
+/// (`claude-opus-4-8-20260101`) is the same family.
+const MANUAL_THINKING_REJECTING_FAMILIES: &[&str] = &[
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-sonnet-5",
 ];
 
 fn messages_model_stem(model: &str) -> String {
@@ -2505,8 +2554,17 @@ fn anthropic_provider_rest(id: &str) -> Option<&str> {
 }
 
 fn rejects_forced_tool_choice(model: &str) -> bool {
+    messages_model_in_families(model, FORCED_TOOL_REJECTING_FAMILIES)
+}
+
+/// True when this model rejects Messages `thinking.type` enabled.
+fn messages_rejects_manual_thinking(model: &str) -> bool {
+    messages_model_in_families(model, MANUAL_THINKING_REJECTING_FAMILIES)
+}
+
+fn messages_model_in_families(model: &str, families: &[&str]) -> bool {
     let stem = messages_model_stem(model);
-    FORCED_TOOL_REJECTING_FAMILIES.iter().any(|family| {
+    families.iter().any(|family| {
         stem == *family
             || stem
                 .strip_prefix(family)

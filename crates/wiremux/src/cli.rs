@@ -583,7 +583,14 @@ pub fn format_status(status: &TokenStatus) -> String {
         );
     }
     if status.available {
-        format!("profile: {}\ntoken: available", status.id)
+        if status.detail.is_empty() {
+            format!("profile: {}\ntoken: available", status.id)
+        } else {
+            format!(
+                "profile: {}\ntoken: available\n{}",
+                status.id, status.detail
+            )
+        }
     } else {
         format!(
             "profile: {}\ntoken: unavailable\n{}",
@@ -1633,7 +1640,10 @@ base_url = "https://bedrock-runtime.us-east-1.amazonaws.com"
             status.detail
         );
         let text = format_status(&status);
+        assert!(text.contains("token: available"), "{text}");
+        assert!(text.contains("aws sigv4"), "{text}");
         assert!(!text.contains("not required"), "{text}");
+        assert!(!text.contains("status-probe-key"), "{text}");
         assert!(
             !status.detail.contains("status-probe-key"),
             "{}",
