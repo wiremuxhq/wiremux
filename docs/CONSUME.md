@@ -159,9 +159,9 @@ Host thinking slots and `LossReport`:
 |----|----------|--------|-----------|------------------|
 | Signed `IrPart::Thinking` | Replay `thinking` + `signature` | `thought` + `thoughtSignature` | Peel to `reasoning` | Drop |
 | Unsigned `IrPart::Thinking` | Drop (not on wire) | `thought` (no signature) | Drop | Drop |
-| `max_reasoning_tokens` | `thinking.budget_tokens` | `thinkingBudget` when `thinking_budget` unset | Drop | Drop |
+| `max_reasoning_tokens` | `thinking.budget_tokens`. Opus 4.7, Opus 4.8, Opus 5, and Sonnet 5 write `thinking.type` adaptive and omit `budget_tokens`. A dated suffix is the same family. A `-` immediately before the family is the same family. `claude-opus-4-70` is not Opus 4.7 | `thinkingBudget` when `thinking_budget` is unset and no `thinkingLevel` is written. Gemini 2.x keeps that budget and drops the level. Generation 2 means the digits after `gemini-` are exactly `2`, including a `-` immediately before `gemini-`. Every other model drops the budget when a level is written | Drop | Drop |
 | `include_thoughts` | `thinking.type` | `includeThoughts` | `reasoning.summary=auto` | Drop |
-| `reasoning_effort` | `output_config.effort` when the trimmed string is non-empty and `include_thoughts` is not false | `thinkingLevel` | `reasoning.effort` | `reasoning_effort` |
+| `reasoning_effort` | `output_config.effort` when the trimmed string is non-empty and `include_thoughts` is not false | `thinkingLevel` for `low`, `medium`, `high`, `minimal`, and `xhigh`. Gemini 2.x drops the level. Every other model drops `thinkingBudget` when the level is written. Any other nonempty effort is not written | `reasoning.effort` | `reasoning_effort` |
 
 Responses `sampling.include` is the Responses `include` array. Encode
 writes that list and omits the field when it is empty. It does not add
