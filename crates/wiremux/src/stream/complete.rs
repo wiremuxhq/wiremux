@@ -1565,8 +1565,9 @@ fn decode_response_value(
 fn decode_chat_complete(value: &Value) -> Result<Vec<IrStreamEvent>, MapError> {
     // An empty choice is not a completion. Match `json_has_completion`.
     if !crate::completion::json_has_completion(value)
-        && let Some(detail) = plain_error_detail(value)
+        && value.get("error").is_some_and(Value::is_object)
     {
+        let detail = plain_error_detail(value).unwrap_or_else(|| "vendor error".to_string());
         return Err(MapError::Invalid(detail));
     }
     let mut out = Vec::new();
@@ -1822,6 +1823,9 @@ fn decode_messages_complete(value: &Value) -> Result<Vec<IrStreamEvent>, MapErro
             && !value.get("error").is_some_and(Value::is_object)
         {
             return Err(MapError::Invalid("messages error".into()));
+        }
+        if value.get("error").is_some_and(Value::is_object) {
+            return Err(MapError::Invalid("vendor error".into()));
         }
     }
     if let Some(text) = value
@@ -2938,6 +2942,59 @@ wire = "converse"
             kept.iter().any(
                 |ev| matches!(ev, IrStreamEvent::FinishReason { reason, .. } if reason == "stop")
             ),
+            "{kept:?}"
+        );
+    }
+
+    #[test]
+    fn decode_response_rejects_empty_chat_and_messages_error_objects() {
+        let chat = crate::parse_profile_str(
+            r#"
+schema_version = 1
+id = "chat"
+wire = "chat-completions"
+"#,
+        )
+        .expect("chat profile");
+        let messages = crate::parse_profile_str(
+            r#"
+schema_version = 1
+id = "messages"
+wire = "messages"
+"#,
+        )
+        .expect("messages profile");
+        for (wire, profile, body) in [
+            (Wire::ChatCompletions, &chat, br#"{"error":{}}"#.as_slice()),
+            (
+                Wire::ChatCompletions,
+                &chat,
+                br#"{"error":{"type":"error"}}"#.as_slice(),
+            ),
+            (Wire::Messages, &messages, br#"{"error":{}}"#.as_slice()),
+            (
+                Wire::Messages,
+                &messages,
+                br#"{"type":"error","error":{}}"#.as_slice(),
+            ),
+        ] {
+            let err = decode_response(wire, body, profile).expect_err("empty error object");
+            match err {
+                MapError::Invalid(text) => {
+                    assert!(text.contains("vendor error"), "{wire:?} {text}");
+                }
+                other => panic!("expected Invalid, got {other}"),
+            }
+        }
+        let kept = decode_response(
+            Wire::Messages,
+            br#"{"type":"message","content":[{"type":"text","text":"Hi"}],"error":{}}"#,
+            &messages,
+        )
+        .expect("visible text stays");
+        assert!(
+            kept.iter()
+                .any(|ev| matches!(ev, IrStreamEvent::TextDelta { text } if text == "Hi")),
             "{kept:?}"
         );
     }

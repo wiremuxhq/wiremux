@@ -2208,7 +2208,7 @@ fn chat_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String> {
         return Some(text.to_string());
     }
     let err = value.get("error").filter(|item| item.is_object())?;
-    vendor_error_detail(err)
+    Some(vendor_error_detail(err).unwrap_or_else(|| "vendor error".to_string()))
 }
 
 fn messages_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String> {
@@ -2226,12 +2226,12 @@ fn messages_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String>
     if value.get("type").and_then(serde_json::Value::as_str) != Some("error") && err.is_none() {
         return None;
     }
-    // `{"type":"error"}` has no error object. An empty object still
-    // returns None from `vendor_error_detail`.
+    // `{"type":"error"}` has no error object. An empty object has no
+    // message, so the detail is the same fallback as Gemini and Converse.
     let Some(err) = err else {
         return Some("messages error".to_string());
     };
-    vendor_error_detail(err)
+    Some(vendor_error_detail(err).unwrap_or_else(|| "vendor error".to_string()))
 }
 
 fn vendor_error_detail(err: &serde_json::Value) -> Option<String> {
@@ -2427,6 +2427,39 @@ mod tests {
             )
             .is_none(),
             "a non-empty candidate list with an empty error stays on the decode path"
+        );
+    }
+
+    #[test]
+    fn chat_and_messages_empty_error_objects_are_vendor_errors() {
+        assert_eq!(
+            chat_complete_vendor_failure(Wire::ChatCompletions, br#"{"error":{}}"#).as_deref(),
+            Some("vendor error")
+        );
+        assert!(
+            chat_complete_vendor_failure(
+                Wire::ChatCompletions,
+                br#"{"choices":[{"message":{"role":"assistant","content":"Hi"}}],"error":{}}"#,
+            )
+            .is_none(),
+            "a visible choice stays on the map path"
+        );
+        assert_eq!(
+            messages_complete_vendor_failure(Wire::Messages, br#"{"error":{}}"#).as_deref(),
+            Some("vendor error")
+        );
+        assert_eq!(
+            messages_complete_vendor_failure(Wire::Messages, br#"{"type":"error","error":{}}"#)
+                .as_deref(),
+            Some("vendor error")
+        );
+        assert!(
+            messages_complete_vendor_failure(
+                Wire::Messages,
+                br#"{"type":"message","content":[{"type":"text","text":"Hi"}],"error":{}}"#,
+            )
+            .is_none(),
+            "visible text stays a completion"
         );
     }
 
