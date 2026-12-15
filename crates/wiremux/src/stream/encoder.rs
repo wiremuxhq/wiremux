@@ -1529,7 +1529,7 @@ impl StreamEncoder {
                     }),
                 ));
             }
-            IrStreamEvent::AudioDelta { data } => {
+            IrStreamEvent::AudioDelta { data, .. } => {
                 out.push(named(
                     "response.audio.delta",
                     json!({
@@ -2218,8 +2218,8 @@ impl StreamEncoder {
                     index,
                 ));
             }
-            IrStreamEvent::AudioDelta { data } => {
-                let frame = super::converse::encode(&IrStreamEvent::AudioDelta { data })?;
+            IrStreamEvent::AudioDelta { data, format } => {
+                let frame = super::converse::encode(&IrStreamEvent::AudioDelta { data, format })?;
                 out.extend(self.close_converse());
                 let index = self.next_block;
                 self.next_block = self.next_block.saturating_add(1);
@@ -2875,6 +2875,7 @@ mod tests {
         let frames = enc
             .push(IrStreamEvent::AudioDelta {
                 data: "SUQz".into(),
+                format: None,
             })
             .expect("push dest Responses audio");
         assert!(

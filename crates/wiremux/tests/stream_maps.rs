@@ -3534,6 +3534,7 @@ fn dest_responses_stream_encode_audio_delta_is_audio_event() {
         Wire::Responses,
         &IrStreamEvent::AudioDelta {
             data: "SUQz".into(),
+            format: None,
         },
     )
     .expect("encode dest Responses audio");
@@ -4621,7 +4622,7 @@ fn gemini_stream_audio_inline_data_stays_audio_delta() {
     assert!(
         events
             .iter()
-            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data } if data == "SUQz")),
+            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data, .. } if data == "SUQz")),
         "audio inlineData must stay AudioDelta, got {events:?}"
     );
     assert!(
@@ -5082,7 +5083,7 @@ fn responses_content_part_audio_becomes_audio_delta() {
     assert!(
         events
             .iter()
-            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data } if data == "SUQz")),
+            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data, .. } if data == "SUQz")),
         "output_audio data must become AudioDelta, got {events:?}"
     );
     assert!(
@@ -5114,7 +5115,7 @@ fn responses_content_part_audio_becomes_audio_delta() {
     assert!(
         added_events
             .iter()
-            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data } if data == "SUQz")),
+            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data, .. } if data == "SUQz")),
         "message output_audio must become AudioDelta, got {added_events:?}"
     );
 
@@ -5175,7 +5176,7 @@ fn converse_stream_audio_bytes_round_trip() {
     assert!(
         events
             .iter()
-            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data } if data == "SUQz")),
+            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data, .. } if data == "SUQz")),
         "converse stream audio bytes must become AudioDelta, got {events:?}"
     );
     let empty = RawSse {
@@ -5200,6 +5201,7 @@ fn converse_stream_audio_bytes_round_trip() {
         Wire::Converse,
         &[IrStreamEvent::AudioDelta {
             data: "SUQz".into(),
+            format: None,
         }],
     );
     let bodies = sse_json_frames(&encoded);
@@ -5741,7 +5743,7 @@ fn converse_complete_image_jpeg_bytes_become_image_delta() {
             {
                 Some("image")
             }
-            IrStreamEvent::AudioDelta { data } if data == "SUQz" => Some("audio"),
+            IrStreamEvent::AudioDelta { data, .. } if data == "SUQz" => Some("audio"),
             IrStreamEvent::ToolCallStart { name, .. } if name == "lookup" => Some("tool"),
             _ => None,
         })
@@ -7467,7 +7469,7 @@ fn chat_singular_keeps_audio_and_image_only_chunks() {
         .expect("audio")
         .expect("event");
     assert!(
-        matches!(audio_ev, IrStreamEvent::AudioDelta { ref data } if data == "SUQz"),
+        matches!(audio_ev, IrStreamEvent::AudioDelta { ref data, .. } if data == "SUQz"),
         "audio-only Chat chunk must become AudioDelta, got {audio_ev:?}"
     );
 
@@ -7544,7 +7546,7 @@ fn chat_singular_keeps_audio_and_image_only_chunks() {
     assert!(
         finished_events
             .iter()
-            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data } if data == "SUQz")),
+            .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data, .. } if data == "SUQz")),
         "plural decode must keep the audio, got {finished_events:?}"
     );
     assert!(

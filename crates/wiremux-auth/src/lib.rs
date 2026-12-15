@@ -132,7 +132,8 @@ impl AnyTokenProvider {
         }
     }
 
-    /// ADC `quota_project_id` for Vertex, if this is a GCP authorized_user grant.
+    /// ADC `quota_project_id` for Vertex, when this is a GCP
+    /// `authorized_user`, `external_account`, or `impersonated_service_account` grant.
     #[must_use]
     pub fn quota_project_id(&self) -> Option<&str> {
         match self {

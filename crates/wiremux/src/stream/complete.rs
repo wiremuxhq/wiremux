@@ -150,7 +150,7 @@ fn encode_chat_complete(events: &[IrStreamEvent], model: &str) -> Value {
             IrStreamEvent::AnnotationAdded { annotation } => {
                 annotations.push(super::chat::annotation_to_chat(annotation));
             }
-            IrStreamEvent::AudioDelta { data } => audio_data.push_str(data),
+            IrStreamEvent::AudioDelta { data, .. } => audio_data.push_str(data),
             IrStreamEvent::ImageDelta { media_type, data } => {
                 if !text.is_empty() {
                     images.push(json!({ "type": "text", "text": text }));
@@ -732,7 +732,7 @@ fn encode_gemini_complete(events: &[IrStreamEvent], model: &str) -> Value {
             IrStreamEvent::WebSearchQueries { queries } => {
                 web_search_queries.extend(queries.iter().cloned());
             }
-            IrStreamEvent::AudioDelta { data } => {
+            IrStreamEvent::AudioDelta { data, .. } => {
                 if !text.is_empty() {
                     media_parts.push(json!({ "text": text }));
                     text.clear();
@@ -1134,7 +1134,7 @@ fn encode_responses_complete(events: &[IrStreamEvent], model: &str) -> Value {
                     annotation,
                 ));
             }
-            IrStreamEvent::AudioDelta { data } => audio_data.push_str(data),
+            IrStreamEvent::AudioDelta { data, .. } => audio_data.push_str(data),
             IrStreamEvent::ImageDelta { media_type, data } => {
                 if !text.is_empty() {
                     images.push(json!({ "type": "output_text", "text": text }));
@@ -1645,7 +1645,7 @@ fn decode_chat_complete(value: &Value) -> Result<Vec<IrStreamEvent>, MapError> {
             }
             if let Some(audio) = message.get("audio").filter(|v| v.is_object()) {
                 if let Some(data) = str_field(audio, "data").filter(|s| !s.is_empty()) {
-                    out.push(IrStreamEvent::AudioDelta { data });
+                    out.push(IrStreamEvent::AudioDelta { data, format: None });
                 }
                 if let Some(text) = str_field(audio, "transcript").filter(|s| !s.is_empty()) {
                     out.push(IrStreamEvent::AudioTranscriptDelta { text });
@@ -2427,7 +2427,7 @@ fn complete_responses_output_events(value: &Value) -> Result<Vec<IrStreamEvent>,
 
 fn push_output_audio_events(out: &mut Vec<IrStreamEvent>, value: &Value) {
     if let Some(data) = str_field(value, "data").filter(|s| !s.is_empty()) {
-        out.push(IrStreamEvent::AudioDelta { data });
+        out.push(IrStreamEvent::AudioDelta { data, format: None });
     }
     if let Some(text) = str_field(value, "transcript").filter(|s| !s.is_empty()) {
         out.push(IrStreamEvent::AudioTranscriptDelta { text });
@@ -3751,9 +3751,11 @@ wire = "messages"
         let events = [
             IrStreamEvent::AudioDelta {
                 data: "YQ==".into(),
+                format: None,
             },
             IrStreamEvent::AudioDelta {
                 data: "Yg==".into(),
+                format: None,
             },
             IrStreamEvent::AudioTranscriptDelta { text: "hel".into() },
             IrStreamEvent::AudioTranscriptDelta { text: "lo".into() },

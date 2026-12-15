@@ -2878,6 +2878,7 @@ base_url = "http://127.0.0.1"
             },
             IrStreamEvent::AudioDelta {
                 data: "audiobytes".into(),
+                format: None,
             },
             IrStreamEvent::ImageDelta {
                 media_type: "image/png".into(),
@@ -4814,6 +4815,7 @@ base_url = "http://127.0.0.1"
         };
         let audio = IrStreamEvent::AudioDelta {
             data: "audiobytes".into(),
+            format: None,
         };
         let diagnostics = IrStreamEvent::Diagnostics {
             cache_miss_reason: serde_json::json!({"reason": "too-short"}),

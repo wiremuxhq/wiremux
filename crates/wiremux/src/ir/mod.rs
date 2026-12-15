@@ -541,8 +541,12 @@ pub enum IrPart {
     },
     /// Messages `document`, Chat/Responses `file`/`input_file`,
     /// Gemini PDF `inlineData`/`fileData`, Converse `document`.
-    /// `citations_enabled` and `context` are kept on Messages and Converse.
-    /// Chat and Gemini drop them.
+    /// `citations_enabled` and `context` stay on Messages and Converse.
+    /// Chat Completions, Responses, and Gemini do not write those fields.
+    /// When the file is still sent, each dropped field is its own loss
+    /// line at `part.document.citations` or `part.document.context`.
+    /// A document that is dropped entirely keeps that existing loss line
+    /// and does not add these two.
     Document {
         source: IrDocumentSource,
         media_type: String,
@@ -662,8 +666,14 @@ pub enum IrStreamEvent {
         rendered_content: String,
     },
     /// Dest Chat `message.audio.data` and dest Responses `response.audio.delta`.
+    ///
+    /// `format` is the audio codec (`wav`, `mp3`, `pcm`, ...).
+    /// Converse writes that format on the audio block.
+    /// A missing format stays `mp3`.
     AudioDelta {
         data: String,
+        /// Codec Converse should write. `None` or blank means `mp3`.
+        format: Option<String>,
     },
     /// Generated image bytes. Dest Gemini `inlineData` with `image/*`,
     /// dest Chat `image_url` data URL, dest Messages image block,

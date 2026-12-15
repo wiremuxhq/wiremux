@@ -172,6 +172,30 @@ pub(super) fn note_dropped_image_detail(detail: Option<&str>, wire: &str, report
     }
 }
 
+/// Citations and context have no slot on Chat, Responses, or Gemini.
+/// Call only after the file itself is kept. `Some(false)` is still a drop.
+fn note_dropped_document_sidecar(
+    citations_enabled: Option<bool>,
+    context: Option<&str>,
+    wire: &str,
+    report: &mut LossReport,
+) {
+    if citations_enabled.is_some() {
+        report.record(
+            "part.document.citations",
+            LossAction::Drop,
+            format!("citations has no {wire} slot"),
+        );
+    }
+    if context.map(str::trim).is_some_and(|text| !text.is_empty()) {
+        report.record(
+            "part.document.context",
+            LossAction::Drop,
+            format!("context has no {wire} slot"),
+        );
+    }
+}
+
 /// Chat and Responses `prompt_cache_breakpoint`, when the part carries one.
 pub(super) fn with_prompt_cache(part: Option<IrPart>, src: &Value) -> Option<IrPart> {
     let part = part?;
@@ -1071,7 +1095,7 @@ fn converse_image_format_from_url(url: &str) -> &'static str {
     }
 }
 
-fn converse_audio_format(format: &str) -> Option<&'static str> {
+pub(crate) fn converse_audio_format(format: &str) -> Option<&'static str> {
     let lower = format.to_ascii_lowercase();
     let lower = lower.strip_prefix("audio/").unwrap_or(&lower);
     Some(match lower {

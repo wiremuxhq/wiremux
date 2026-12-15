@@ -263,7 +263,7 @@ pub(super) fn inline_data_event(part: &Value) -> Option<IrStreamEvent> {
     let data = str_field(inline, "data").filter(|s| !s.is_empty())?;
     let mime_l = mime.to_ascii_lowercase();
     if mime_l.starts_with("audio/") {
-        return Some(IrStreamEvent::AudioDelta { data });
+        return Some(IrStreamEvent::AudioDelta { data, format: None });
     }
     if mime_l.starts_with("image/") {
         return Some(IrStreamEvent::ImageDelta {
@@ -439,7 +439,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                 }]
             })
         }
-        IrStreamEvent::AudioDelta { data } => json!({
+        IrStreamEvent::AudioDelta { data, .. } => json!({
             "candidates": [{
                 "content": {
                     "role": "model",

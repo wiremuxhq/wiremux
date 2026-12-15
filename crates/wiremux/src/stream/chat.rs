@@ -106,7 +106,7 @@ pub(super) fn decode(value: &Value) -> Result<Option<IrStreamEvent>, MapError> {
     }
     if let Some(audio) = delta.and_then(|d| d.get("audio")).filter(|v| v.is_object()) {
         if let Some(data) = str_field(audio, "data").filter(|s| !s.is_empty()) {
-            media.push(IrStreamEvent::AudioDelta { data });
+            media.push(IrStreamEvent::AudioDelta { data, format: None });
         }
         if let Some(text) = str_field(audio, "transcript").filter(|s| !s.is_empty()) {
             media.push(IrStreamEvent::AudioTranscriptDelta { text });
@@ -244,7 +244,7 @@ pub(super) fn decode_all(value: &Value) -> Result<Vec<IrStreamEvent>, MapError> 
     }
     if let Some(audio) = delta.and_then(|d| d.get("audio")).filter(|v| v.is_object()) {
         if let Some(data) = str_field(audio, "data").filter(|s| !s.is_empty()) {
-            out.push(IrStreamEvent::AudioDelta { data });
+            out.push(IrStreamEvent::AudioDelta { data, format: None });
         }
         if let Some(text) = str_field(audio, "transcript").filter(|s| !s.is_empty()) {
             out.push(IrStreamEvent::AudioTranscriptDelta { text });
@@ -774,7 +774,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                 "delta": { "annotations": [annotation_to_chat(annotation)] }
             }]
         }),
-        IrStreamEvent::AudioDelta { data } => json!({
+        IrStreamEvent::AudioDelta { data, .. } => json!({
             "choices": [{ "index": 0, "delta": { "audio": { "data": data } } }]
         }),
         IrStreamEvent::Protocol { item_type, payload } if item_type == "chat_audio_id" => json!({

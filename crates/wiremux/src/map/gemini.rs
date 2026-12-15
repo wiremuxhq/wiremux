@@ -373,6 +373,22 @@ fn gemini_document_loss(part: &IrPart) -> Option<&'static str> {
     })
 }
 
+fn note_kept_document_sidecars(part: &IrPart, report: &mut LossReport) {
+    if let IrPart::Document {
+        citations_enabled,
+        context,
+        ..
+    } = part
+    {
+        super::note_dropped_document_sidecar(
+            *citations_enabled,
+            context.as_deref(),
+            "Gemini",
+            report,
+        );
+    }
+}
+
 fn function_response_file(part: &IrPart) -> Option<Value> {
     match part {
         IrPart::Document {
@@ -949,8 +965,10 @@ pub(super) fn encode(
                             blob["displayName"] = json!(name);
                         }
                         wire_parts.push(json!({ "inlineData": blob }));
+                        note_kept_document_sidecars(inner, report);
                     } else if let Some(file) = function_response_file(inner) {
                         wire_parts.push(file);
+                        note_kept_document_sidecars(inner, report);
                     } else if let Some(detail) = gemini_document_loss(inner) {
                         report.record(format!("items[{idx}].part"), LossAction::Drop, detail);
                     } else if matches!(
@@ -1383,6 +1401,8 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Vec<Value> {
             }
             IrPart::Document {
                 source: IrDocumentSource::Text(data),
+                citations_enabled,
+                context,
                 ..
             } => {
                 report.record(
@@ -1391,6 +1411,12 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Vec<Value> {
                     "plain text document becomes text",
                 );
                 out.push(json!({ "text": data }));
+                super::note_dropped_document_sidecar(
+                    *citations_enabled,
+                    context.as_deref(),
+                    "Gemini",
+                    report,
+                );
             }
             IrPart::Document {
                 source: IrDocumentSource::Base64(data),
@@ -1428,8 +1454,20 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Vec<Value> {
                 report.record("part.document", LossAction::Drop, "media_type is missing");
             }
             IrPart::Document {
-                source, media_type, ..
-            } => out.push(encode_document(source, media_type)),
+                source,
+                media_type,
+                citations_enabled,
+                context,
+                ..
+            } => {
+                out.push(encode_document(source, media_type));
+                super::note_dropped_document_sidecar(
+                    *citations_enabled,
+                    context.as_deref(),
+                    "Gemini",
+                    report,
+                );
+            }
             IrPart::Audio { data, format } => {
                 if data.trim().is_empty() {
                     report.record("part.audio", LossAction::Drop, "audio data is empty");
