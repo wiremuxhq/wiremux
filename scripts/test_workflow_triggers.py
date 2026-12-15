@@ -214,12 +214,14 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn("autorelease: pending", text)
         self.assertIn("Skip hmarr on release-please", text)
 
-    def test_auto_merge_skips_constitution_and_public_surface_scripts(self) -> None:
-        text = (WORKFLOWS / "auto-approve.yml").read_text(encoding="utf-8")
-        self.assertIn("CONSTITUTION.md", text)
-        self.assertIn("scripts/assert-stealth.sh", text)
-        self.assertIn("scripts/assert-public.sh", text)
-        self.assertIn("constitution or public-surface script in diff", text)
+    def test_github_token_does_not_merge(self) -> None:
+        # A GITHUB_TOKEN squash is github-actions[bot]. GitHub drops the
+        # push, so Release Please never opens. Approval stays.
+        for name in ("auto-approve.yml", "dependabot-auto-merge.yml"):
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            self.assertNotIn("gh pr merge", text, name)
+            self.assertNotIn("--auto", text, name)
+            self.assertIn("drops the push", text, name)
 
     def test_cheap_pr_status_checks_do_not_cancel(self) -> None:
         for name in (
@@ -426,9 +428,9 @@ class WorkflowTriggerTests(unittest.TestCase):
             text,
         )
         self.assertNotIn("\u2014", text)
-        self.assertIn("gh pr merge", text)
-        self.assertIn("--auto", text)
-        self.assertIn("--squash", text)
+        self.assertIn("gh pr review", text)
+        self.assertNotIn("gh pr merge", text)
+        self.assertNotIn("--auto", text)
 
     def test_path_filters_treat_skipped_as_success(self) -> None:
         ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
