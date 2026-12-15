@@ -18,9 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      # enable auto-merge on the PR
-      contents: write
-      # hmarr/auto-approve-action creates the review
+      # hmarr/auto-approve-action creates the review.
+      # Do not grant contents: write. A GITHUB_TOKEN merge is
+      # github-actions[bot], and GitHub then drops the push event,
+      # so Release Please, Scorecard, and Security never start.
       pull-requests: write
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -47,33 +48,3 @@ jobs:
           contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
         run: |
           echo "Skip hmarr on release-please (bot cannot approve its own PR)"
-      - name: Enable auto-merge
-        if: >-
-          !github.event.pull_request.draft &&
-          !startsWith(github.head_ref, 'release-please') &&
-          !contains(github.event.pull_request.labels.*.name, 'autorelease: pending') &&
-          github.event.pull_request.title != 'chore: amend constitution' &&
-          !startsWith(github.event.pull_request.title, 'release:') &&
-          !startsWith(github.event.pull_request.title, 'chore(release)') &&
-          !startsWith(github.event.pull_request.title, 'publish')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          paths=$(gh pr diff --name-only "$PR" --repo "$REPO")
-          if grep -qx 'CONSTITUTION.md' <<< "$paths" \
-            || grep -qx 'scripts/assert-stealth.sh' <<< "$paths" \
-            || grep -qx 'scripts/assert-public.sh' <<< "$paths"; then
-            echo "Skip auto-merge: constitution or public-surface script in diff"
-            exit 0
-          fi
-          gh pr merge --auto --squash "$PR" --repo "$REPO" \
-            || echo "Could not enable auto-merge. The PR was approved."
-      - name: Skip auto-merge for draft PRs
-        if: github.event.pull_request.draft
-        env:
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          echo "Draft PR ${PR}: auto-merge deferred until ready for review."
