@@ -46,7 +46,7 @@ check runs `scripts/assert-public.sh` (product README and crate
 descriptions, not the old stub).
 
 The Semver check runs `cargo-semver-checks` 0.51.0 against the latest
-`v0.11.*` tag. Adding a field to a public enum variant such as
+`v0.12.*` tag. Adding a field to a public enum variant such as
 `IrItem::System` fails that check. Adding a field to `IrSampling`
 does not: that struct is `#[non_exhaustive]`, derives `Default`, and
 `IrSampling::patch` leaves the new field unset. The rustdoc example

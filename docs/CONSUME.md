@@ -542,9 +542,9 @@ literal from `0.11.1` does not compile (`E0063`).
 `#[non_exhaustive]` does not let an outside crate omit them.
 Set a field you do not use to `None` or an empty vec.
 
-A pull request on the 0.11 line that adds another field to one of
+A pull request that adds another field to one of
 these variants fails the Semver check before publish. The baseline
-is the latest `v0.11.*` tag, not the pull request base, so the
+is the latest `v0.12.*` tag, not the pull request base, so the
 baseline does not already contain the new field. `IrSampling` is
 different: it is a `#[non_exhaustive]` struct, and hosts build it
 with `IrSampling::patch` from `Default`. A new field there, left
