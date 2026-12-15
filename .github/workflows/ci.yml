@@ -233,7 +233,7 @@ jobs:
           esac
 
   # Check name `Semver` is required by main-branch-protection.
-  # Baseline is the latest v0.11 tag, not the pull request base.
+  # Baseline is the latest v0.12 tag, not the pull request base.
   semver:
     name: Semver run
     needs: changes
@@ -256,7 +256,7 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-semver-checks@0.51.0
-      - name: Public API against the latest v0.11 tag
+      - name: Public API against the latest v0.12 tag
         run: bash scripts/check-semver.sh
       - name: Enum field fails and IrSampling field passes
         run: python3 scripts/test_semver_lints.py
