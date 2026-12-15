@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/wiremuxhq/wiremux/compare/v0.11.23...v0.12.0) (2026-12-15)
+
+
+### Features
+
+* exchange GCP and Azure tokens, record document drops, and carry audio format ([#831](https://github.com/wiremuxhq/wiremux/issues/831)) ([28e9a8b](https://github.com/wiremuxhq/wiremux/commit/28e9a8b1ba18e7588e76b8b41a2da77cc837925c))
+
 ## [0.11.23](https://github.com/wiremuxhq/wiremux/compare/v0.11.22...v0.11.23) (2026-12-14)
 
 
