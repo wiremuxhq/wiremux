@@ -1,4 +1,11 @@
-//! Azure AD client-credentials TokenProvider.
+//! Azure AD token provider.
+//!
+//! [`AzureTokenProvider::new`] is client credentials.
+//! [`AzureTokenProvider::managed_identity`] reads `IDENTITY_ENDPOINT`,
+//! `IDENTITY_HEADER`, and `AZURE_CLIENT_ID`. When `IDENTITY_ENDPOINT` is
+//! unset, the GET uses
+//! `http://169.254.169.254/metadata/identity/oauth2/token` and the header
+//! `Metadata: true`. Workload identity federation is not that constructor.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +16,8 @@ use tokio::sync::RwLock;
 use crate::TokenProvider;
 use crate::error::AuthError;
 use crate::helpers::{
-    InFlight, duration_from_expires_in_secs, lead_or_follow, oauth_http_client, post_form_url,
-    vendor_rejected_summary,
+    InFlight, UrlAllow, duration_from_expires_in_secs, get_with_headers, lead_or_follow,
+    oauth_http_client, post_form_url, redact_url_origin, vendor_rejected_summary,
 };
 
 const DEFAULT_LIFETIME_SECS: u64 = 3600;
@@ -28,18 +35,39 @@ impl CachedToken {
     }
 }
 
-/// Azure AD client-credentials grant.
+/// Azure AD client credentials, or managed identity.
+///
+/// [`Self::new`] stays client credentials. [`Self::managed_identity`]
+/// reads `IDENTITY_ENDPOINT`, `IDENTITY_HEADER`, and `AZURE_CLIENT_ID`.
+/// When `IDENTITY_ENDPOINT` is unset, the call is a GET to
+/// `http://169.254.169.254/metadata/identity/oauth2/token` with header
+/// `Metadata: true`. Workload identity federation is not this type.
 #[derive(Clone)]
 pub struct AzureTokenProvider {
     inner: Arc<Inner>,
 }
 
+#[derive(Clone)]
+enum AzureGrant {
+    ClientCredentials {
+        tenant_id: String,
+        client_id: String,
+        client_secret: String,
+        scope: String,
+        token_url: String,
+    },
+    ManagedIdentity {
+        resource: String,
+        endpoint: String,
+        api_version: String,
+        header_name: String,
+        header_value: String,
+        client_id: Option<String>,
+    },
+}
+
 struct Inner {
-    tenant_id: String,
-    client_id: String,
-    client_secret: String,
-    scope: String,
-    token_url: String,
+    grant: AzureGrant,
     http: reqwest::Client,
     force_refresh: AtomicBool,
     state: RwLock<Option<CachedToken>>,
@@ -48,13 +76,38 @@ struct Inner {
 
 impl std::fmt::Debug for AzureTokenProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AzureTokenProvider")
-            .field("tenant_id", &self.inner.tenant_id)
-            .field("client_id", &self.inner.client_id)
-            .field("client_secret", &"[REDACTED]")
-            .field("scope", &self.inner.scope)
-            .field("token_url", &self.inner.token_url)
-            .finish()
+        let mut dbg = f.debug_struct("AzureTokenProvider");
+        match &self.inner.grant {
+            AzureGrant::ClientCredentials {
+                tenant_id,
+                client_id,
+                scope,
+                token_url,
+                ..
+            } => {
+                dbg.field("grant", &"client_credentials")
+                    .field("tenant_id", tenant_id)
+                    .field("client_id", client_id)
+                    .field("client_secret", &"[REDACTED]")
+                    .field("scope", scope)
+                    .field("token_url", &redact_url_origin(token_url));
+            }
+            AzureGrant::ManagedIdentity {
+                resource,
+                endpoint,
+                client_id,
+                ..
+            } => {
+                dbg.field("grant", &"managed_identity")
+                    .field("resource", resource)
+                    .field("endpoint", &redact_url_origin(endpoint))
+                    .field("identity_header", &"[REDACTED]");
+                if let Some(client_id) = client_id {
+                    dbg.field("client_id", client_id);
+                }
+            }
+        }
+        dbg.finish()
     }
 }
 
@@ -85,11 +138,73 @@ impl AzureTokenProvider {
         let token_url = format!("https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token");
         Ok(Self {
             inner: Arc::new(Inner {
-                tenant_id,
-                client_id,
-                client_secret,
-                scope,
-                token_url,
+                grant: AzureGrant::ClientCredentials {
+                    tenant_id,
+                    client_id,
+                    client_secret,
+                    scope,
+                    token_url,
+                },
+                http: oauth_http_client()?,
+                force_refresh: AtomicBool::new(false),
+                state: RwLock::new(None),
+                inflight: InFlight::new(),
+            }),
+        })
+    }
+
+    /// Managed identity. Client credentials stay on [`Self::new`].
+    ///
+    /// Reads `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` (App Service,
+    /// Functions, Container Apps). The call is a GET with header
+    /// `X-IDENTITY-HEADER`. It does not send `client_secret`.
+    ///
+    /// When `IDENTITY_ENDPOINT` is unset, the call is a GET to
+    /// `http://169.254.169.254/metadata/identity/oauth2/token`
+    /// with header `Metadata: true` and `api-version=2018-02-01`.
+    ///
+    /// `AZURE_CLIENT_ID`, when set, is the `client_id` query
+    /// (user-assigned identity). That value is not a client secret.
+    ///
+    /// Workload identity federation (`AZURE_FEDERATED_TOKEN_FILE`) is
+    /// not this constructor.
+    pub fn managed_identity(resource: impl Into<String>) -> Result<Self, AuthError> {
+        let resource = normalize_managed_resource(&resource.into());
+        let endpoint_env = std::env::var("IDENTITY_ENDPOINT").unwrap_or_default();
+        let endpoint_env = endpoint_env.trim();
+        let (endpoint, api_version, header_name, header_value) = if !endpoint_env.is_empty() {
+            let header = std::env::var("IDENTITY_HEADER").unwrap_or_default();
+            if header.trim().is_empty() {
+                return Err(AuthError::MissingField("IDENTITY_HEADER".into()));
+            }
+            (
+                endpoint_env.to_string(),
+                "2019-08-01".to_string(),
+                "X-IDENTITY-HEADER".to_string(),
+                header,
+            )
+        } else {
+            (
+                "http://169.254.169.254/metadata/identity/oauth2/token".to_string(),
+                "2018-02-01".to_string(),
+                "Metadata".to_string(),
+                "true".to_string(),
+            )
+        };
+        let client_id = std::env::var("AZURE_CLIENT_ID")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        Ok(Self {
+            inner: Arc::new(Inner {
+                grant: AzureGrant::ManagedIdentity {
+                    resource,
+                    endpoint,
+                    api_version,
+                    header_name,
+                    header_value,
+                    client_id,
+                },
                 http: oauth_http_client()?,
                 force_refresh: AtomicBool::new(false),
                 state: RwLock::new(None),
@@ -99,10 +214,18 @@ impl AzureTokenProvider {
     }
 
     /// Override the token URL (tests, national clouds).
+    ///
+    /// Replaces the endpoint. A managed-identity grant stays managed identity.
     #[must_use]
     pub fn with_token_url(self, token_url: impl Into<String>) -> Self {
+        let token_url = token_url.into();
         let mut inner = Arc::try_unwrap(self.inner).unwrap_or_else(|arc| (*arc).clone_inner());
-        inner.token_url = token_url.into();
+        match &mut inner.grant {
+            AzureGrant::ClientCredentials {
+                token_url: slot, ..
+            } => *slot = token_url,
+            AzureGrant::ManagedIdentity { endpoint, .. } => *endpoint = token_url,
+        }
         Self {
             inner: Arc::new(inner),
         }
@@ -118,24 +241,7 @@ impl AzureTokenProvider {
                 return Ok(tok.access_token.clone());
             }
         }
-        let form = [
-            ("client_id", self.inner.client_id.as_str()),
-            ("client_secret", self.inner.client_secret.as_str()),
-            ("scope", self.inner.scope.as_str()),
-            ("grant_type", "client_credentials"),
-        ];
-        let (status, body) = post_form_url(&self.inner.http, &self.inner.token_url, &form).await?;
-        if !(200..300).contains(&status) {
-            return Err(AuthError::VendorRejected {
-                status,
-                summary: vendor_rejected_summary(
-                    "Azure token request failed",
-                    &body,
-                    &self.inner.token_url,
-                ),
-            });
-        }
-        let parsed = parse_azure_token(&body)?;
+        let parsed = self.fetch().await?;
         if parsed.access_token.trim().is_empty() {
             return Err(AuthError::EmptyWriteRefused);
         }
@@ -154,17 +260,104 @@ impl AzureTokenProvider {
 impl Inner {
     fn clone_inner(&self) -> Self {
         Self {
-            tenant_id: self.tenant_id.clone(),
-            client_id: self.client_id.clone(),
-            client_secret: self.client_secret.clone(),
-            scope: self.scope.clone(),
-            token_url: self.token_url.clone(),
+            grant: self.grant.clone(),
             http: self.http.clone(),
             force_refresh: AtomicBool::new(self.force_refresh.load(Ordering::SeqCst)),
             state: RwLock::new(None),
             inflight: InFlight::new(),
         }
     }
+}
+
+impl AzureTokenProvider {
+    async fn fetch(&self) -> Result<ParsedAzureToken, AuthError> {
+        match &self.inner.grant {
+            AzureGrant::ClientCredentials {
+                client_id,
+                client_secret,
+                scope,
+                token_url,
+                ..
+            } => {
+                let form = [
+                    ("client_id", client_id.as_str()),
+                    ("client_secret", client_secret.as_str()),
+                    ("scope", scope.as_str()),
+                    ("grant_type", "client_credentials"),
+                ];
+                let (status, body) = post_form_url(&self.inner.http, token_url, &form).await?;
+                accepted_azure_token(status, body, token_url)
+            }
+            AzureGrant::ManagedIdentity {
+                resource,
+                endpoint,
+                api_version,
+                header_name,
+                header_value,
+                client_id,
+            } => {
+                let url =
+                    managed_request_url(endpoint, api_version, resource, client_id.as_deref())?;
+                let headers = [(header_name.as_str(), header_value.as_str())];
+                let (status, body) = get_with_headers(
+                    &self.inner.http,
+                    &url,
+                    &headers,
+                    UrlAllow::AzureManagedIdentity,
+                )
+                .await?;
+                accepted_azure_token(status, body, &url)
+            }
+        }
+    }
+}
+
+fn accepted_azure_token(
+    status: u16,
+    body: String,
+    url: &str,
+) -> Result<ParsedAzureToken, AuthError> {
+    if !(200..300).contains(&status) {
+        return Err(AuthError::VendorRejected {
+            status,
+            summary: vendor_rejected_summary("Azure token request failed", &body, url),
+        });
+    }
+    parse_azure_token(&body)
+}
+
+fn normalize_managed_resource(resource: &str) -> String {
+    let trimmed = resource.trim();
+    if trimmed.is_empty() {
+        return "https://management.azure.com/".to_string();
+    }
+    trimmed
+        .strip_suffix("/.default")
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+fn managed_request_url(
+    endpoint: &str,
+    api_version: &str,
+    resource: &str,
+    client_id: Option<&str>,
+) -> Result<String, AuthError> {
+    let mut url = reqwest::Url::parse(endpoint.trim()).map_err(|err| {
+        AuthError::TokenProvider(format!("managed identity url is not a valid URL: {err}"))
+    })?;
+    let has_version = url.query_pairs().any(|(key, _)| key == "api-version");
+    {
+        let mut query = url.query_pairs_mut();
+        if !has_version {
+            query.append_pair("api-version", api_version);
+        }
+        query.append_pair("resource", resource);
+        if let Some(client_id) = client_id {
+            query.append_pair("client_id", client_id);
+        }
+    }
+    Ok(url.into())
 }
 
 struct ParsedAzureToken {
@@ -440,5 +633,71 @@ mod tests {
             served >= 2,
             "cache fill plus at least one refresh, got {served}"
         );
+    }
+
+    #[tokio::test]
+    async fn azure_managed_identity_returns_a_token() {
+        use crate::IsolatedHome;
+
+        let (url, handle) = spawn_http_server(
+            200,
+            r#"{"access_token":"az-mi","expires_in":3600,"token_type":"Bearer"}"#,
+        );
+        let home = IsolatedHome::with_extra_envs(&[
+            "IDENTITY_ENDPOINT",
+            "IDENTITY_HEADER",
+            "AZURE_CLIENT_ID",
+        ]);
+        home.set_env("IDENTITY_ENDPOINT", &url);
+        home.set_env("IDENTITY_HEADER", "mi-header");
+        home.set_env("AZURE_CLIENT_ID", "user-assigned");
+        let provider =
+            AzureTokenProvider::managed_identity("https://management.azure.com/.default")
+                .expect("managed_identity");
+        assert_eq!(provider.get_token().await.expect("token"), "az-mi");
+        let req = handle.join().expect("join");
+        assert!(req.starts_with("GET"), "{req}");
+        assert!(req.contains("api-version=2019-08-01"), "{req}");
+        assert!(
+            req.to_ascii_lowercase().contains("x-identity-header"),
+            "{req}"
+        );
+        assert!(req.contains("mi-header"), "{req}");
+        assert!(req.contains("client_id=user-assigned"), "{req}");
+        assert!(!req.contains("client_secret"), "{req}");
+        assert!(!req.contains("grant_type"), "{req}");
+        assert!(!req.contains(".default"), "{req}");
+        assert!(!req.contains("169.254.169.254"), "{req}");
+        let debug = format!("{provider:?}");
+        assert!(debug.contains("managed_identity"), "{debug}");
+        assert!(!debug.contains("mi-header"), "{debug}");
+        let _ = home;
+    }
+
+    #[test]
+    fn azure_managed_identity_without_endpoint_targets_imds() {
+        use crate::IsolatedHome;
+
+        let home = IsolatedHome::with_extra_envs(&[
+            "IDENTITY_ENDPOINT",
+            "IDENTITY_HEADER",
+            "AZURE_CLIENT_ID",
+        ]);
+        home.set_env("IDENTITY_ENDPOINT", "http://127.0.0.1:9/token");
+        let err = AzureTokenProvider::managed_identity("https://management.azure.com/")
+            .expect_err("missing header");
+        assert!(err.to_string().contains("IDENTITY_HEADER"), "{err}");
+        home.set_env("IDENTITY_ENDPOINT", "");
+        let provider = AzureTokenProvider::managed_identity("").expect("imds");
+        let debug = format!("{provider:?}");
+        assert!(debug.contains("managed_identity"), "{debug}");
+        assert!(debug.contains("169.254.169.254"), "{debug}");
+        assert!(debug.contains("management.azure.com"), "{debug}");
+        let provider = provider.with_token_url("http://127.0.0.1:9/kept");
+        let debug = format!("{provider:?}");
+        assert!(debug.contains("managed_identity"), "{debug}");
+        assert!(debug.contains("127.0.0.1"), "{debug}");
+        assert!(!debug.contains("client_credentials"), "{debug}");
+        let _ = home;
     }
 }

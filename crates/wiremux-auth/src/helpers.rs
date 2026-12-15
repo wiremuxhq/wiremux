@@ -226,7 +226,6 @@ pub(crate) async fn post_form_url(
 #[derive(Clone, Copy)]
 pub(crate) enum UrlAllow {
     /// Constructed by `AzureTokenProvider::managed_identity`.
-    #[allow(dead_code)]
     AzureManagedIdentity,
     GcpCredentialSource,
 }
