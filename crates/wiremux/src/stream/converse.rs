@@ -167,16 +167,19 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<Value, MapError> {
                 }
             }))
         }
-        IrStreamEvent::AudioDelta { data } => Ok(json!({
-            "contentBlockStart": {
-                "start": {
-                    "audio": {
-                        "format": "mp3",
-                        "source": { "bytes": data }
+        IrStreamEvent::AudioDelta { data, format } => {
+            let audio_format = converse_delta_format(format.as_deref())?;
+            Ok(json!({
+                "contentBlockStart": {
+                    "start": {
+                        "audio": {
+                            "format": audio_format,
+                            "source": { "bytes": data }
+                        }
                     }
                 }
-            }
-        })),
+            }))
+        }
         IrStreamEvent::Logprobs { .. }
         | IrStreamEvent::Created { .. }
         | IrStreamEvent::Metadata { .. }
@@ -259,6 +262,7 @@ pub(super) fn encode_complete(events: &[IrStreamEvent]) -> Result<Value, MapErro
     let mut reasoning_signature = None;
     let mut redacted_reasoning = Vec::new();
     let mut audio_data = String::new();
+    let mut audio_format: Option<&'static str> = None;
     let mut stop = "end_turn";
     let mut usage = None;
     let mut service_tier = None;
@@ -279,7 +283,16 @@ pub(super) fn encode_complete(events: &[IrStreamEvent]) -> Result<Value, MapErro
                     redacted_reasoning.push(blob.to_string());
                 }
             }
-            IrStreamEvent::AudioDelta { data } => audio_data.push_str(data),
+            IrStreamEvent::AudioDelta { data, format } => {
+                let resolved = converse_delta_format(format.as_deref())?;
+                if let Some(prev) = audio_format
+                    && prev != resolved
+                {
+                    return Err(MapError::Invalid("converse audio formats differ".into()));
+                }
+                audio_format = Some(resolved);
+                audio_data.push_str(data);
+            }
             IrStreamEvent::ImageDelta { media_type, data } => {
                 let Some(format) = crate::map::converse_image_format(media_type) else {
                     return Err(MapError::Invalid(format!(
@@ -383,7 +396,7 @@ pub(super) fn encode_complete(events: &[IrStreamEvent]) -> Result<Value, MapErro
     if !audio_data.is_empty() {
         prefix.push(json!({
             "audio": {
-                "format": "mp3",
+                "format": audio_format.unwrap_or("mp3"),
                 "source": { "bytes": audio_data }
             }
         }));
@@ -967,8 +980,24 @@ fn audio_delta_from_block(audio: &Value) -> Option<IrStreamEvent> {
         .pointer("/source/bytes")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())?;
+    let format = audio
+        .get("format")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
     Some(IrStreamEvent::AudioDelta {
         data: data.to_string(),
+        format,
+    })
+}
+
+fn converse_delta_format(format: Option<&str>) -> Result<&'static str, MapError> {
+    let Some(format) = format.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok("mp3");
+    };
+    crate::map::converse_audio_format(format).ok_or_else(|| {
+        MapError::Invalid(format!("converse audio format is not supported: {format}"))
     })
 }
 
@@ -1423,5 +1452,61 @@ base_url = "http://127.0.0.1"
         let value: Value = serde_json::from_str(&frame.data).expect("json");
         assert_eq!(value["metadata"]["usage"]["outputTokens"], 12, "{value}");
         assert_eq!(value["metadata"]["usage"]["totalTokens"], 12, "{value}");
+    }
+
+    #[test]
+    fn converse_audio_delta_writes_wav_format() {
+        let wav = IrStreamEvent::AudioDelta {
+            data: "AAAA".into(),
+            format: Some("wav".into()),
+        };
+        let encoded = encode(&wav).expect("wav");
+        assert_eq!(
+            encoded
+                .pointer("/contentBlockStart/start/audio/format")
+                .and_then(Value::as_str),
+            Some("wav"),
+            "{encoded}"
+        );
+        let err = encode(&IrStreamEvent::AudioDelta {
+            data: "AAAA".into(),
+            format: Some("xyz".into()),
+        })
+        .expect_err("xyz");
+        let text = err.to_string();
+        assert!(text.contains("xyz"), "{text}");
+        assert!(!text.contains("mp3"), "{text}");
+        assert!(matches!(err, MapError::Invalid(_)));
+        let missing = encode(&IrStreamEvent::AudioDelta {
+            data: "AAAA".into(),
+            format: None,
+        })
+        .expect("missing");
+        assert_eq!(
+            missing
+                .pointer("/contentBlockStart/start/audio/format")
+                .and_then(Value::as_str),
+            Some("mp3"),
+            "{missing}"
+        );
+        let complete = encode_complete(std::slice::from_ref(&wav)).expect("complete wav");
+        assert_eq!(
+            complete
+                .pointer("/output/message/content/0/audio/format")
+                .and_then(Value::as_str),
+            Some("wav"),
+            "{complete}"
+        );
+        let err = encode_complete(&[IrStreamEvent::AudioDelta {
+            data: "AAAA".into(),
+            format: Some("xyz".into()),
+        }])
+        .expect_err("complete xyz");
+        assert!(matches!(err, MapError::Invalid(_)), "{err}");
+        let mut encoder = crate::StreamEncoder::new(crate::Wire::Converse);
+        let frames = encoder.push(wav).expect("push");
+        let blob: String = frames.iter().map(|frame| frame.data.as_str()).collect();
+        assert!(blob.contains("\"format\":\"wav\""), "{blob}");
+        assert!(!blob.contains("mp3"), "{blob}");
     }
 }

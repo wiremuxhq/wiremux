@@ -1095,7 +1095,7 @@ fn converse_image_format_from_url(url: &str) -> &'static str {
     }
 }
 
-fn converse_audio_format(format: &str) -> Option<&'static str> {
+pub(crate) fn converse_audio_format(format: &str) -> Option<&'static str> {
     let lower = format.to_ascii_lowercase();
     let lower = lower.strip_prefix("audio/").unwrap_or(&lower);
     Some(match lower {

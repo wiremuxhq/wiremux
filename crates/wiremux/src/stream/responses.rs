@@ -140,7 +140,10 @@ pub(super) fn decode(name: &str, value: &Value) -> Result<Option<IrStreamEvent>,
             }
             _ => Ok(Some(protocol(name, value))),
         },
-        "response.audio.delta" => nonempty_delta(value, |data| IrStreamEvent::AudioDelta { data }),
+        "response.audio.delta" => nonempty_delta(value, |data| IrStreamEvent::AudioDelta {
+            data,
+            format: None,
+        }),
         "response.audio.transcript.delta" => {
             nonempty_delta(value, |text| IrStreamEvent::AudioTranscriptDelta { text })
         }
@@ -778,7 +781,7 @@ fn audio_events_from_output_part(part: &Value) -> Vec<IrStreamEvent> {
     }
     let mut out = Vec::new();
     if let Some(data) = str_field(part, "data").filter(|s| !s.is_empty()) {
-        out.push(IrStreamEvent::AudioDelta { data });
+        out.push(IrStreamEvent::AudioDelta { data, format: None });
     }
     if let Some(text) = str_field(part, "transcript").filter(|s| !s.is_empty()) {
         out.push(IrStreamEvent::AudioTranscriptDelta { text });
@@ -1047,7 +1050,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
                 }),
             )
         }
-        IrStreamEvent::AudioDelta { data } => (
+        IrStreamEvent::AudioDelta { data, .. } => (
             "response.audio.delta",
             json!({
                 "type": "response.audio.delta",

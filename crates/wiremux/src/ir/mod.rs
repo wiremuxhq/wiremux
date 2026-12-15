@@ -666,8 +666,14 @@ pub enum IrStreamEvent {
         rendered_content: String,
     },
     /// Dest Chat `message.audio.data` and dest Responses `response.audio.delta`.
+    ///
+    /// `format` is the audio codec (`wav`, `mp3`, `pcm`, ...).
+    /// Converse writes that format on the audio block.
+    /// A missing format stays `mp3`.
     AudioDelta {
         data: String,
+        /// Codec Converse should write. `None` or blank means `mp3`.
+        format: Option<String>,
     },
     /// Generated image bytes. Dest Gemini `inlineData` with `image/*`,
     /// dest Chat `image_url` data URL, dest Messages image block,
