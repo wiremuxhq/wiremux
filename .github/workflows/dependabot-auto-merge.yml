@@ -20,7 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: write
+      # Approve only. A GITHUB_TOKEN merge is github-actions[bot],
+      # and GitHub then drops the push event.
       pull-requests: write
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2
@@ -33,7 +34,7 @@ jobs:
       - name: Skip major updates
         if: steps.meta.outputs.update-type == 'version-update:semver-major'
         run: echo "Skipping major version update. It needs manual review."
-      - name: Approve and enable auto-merge
+      - name: Approve
         if: steps.meta.outputs.update-type != 'version-update:semver-major'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -42,4 +43,3 @@ jobs:
         run: |
           set -euo pipefail
           gh pr review --repo "$REPO" --approve "$PR"
-          gh pr merge --repo "$REPO" --auto --squash "$PR"
