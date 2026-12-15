@@ -221,6 +221,186 @@ pub(crate) async fn post_form_url(
     Ok((status, body))
 }
 
+/// Which GET hosts a caller may use. The error strings stay distinct.
+#[cfg(feature = "net")]
+#[derive(Clone, Copy)]
+pub(crate) enum UrlAllow {
+    /// Constructed by `AzureTokenProvider::managed_identity`.
+    #[allow(dead_code)]
+    AzureManagedIdentity,
+    GcpCredentialSource,
+}
+
+#[cfg(feature = "net")]
+pub(crate) async fn get_with_headers(
+    http: &reqwest::Client,
+    url: &str,
+    headers: &[(&str, &str)],
+    allow: UrlAllow,
+) -> Result<(u16, String), AuthError> {
+    let parsed = parse_allowed_get_url(url, allow)?;
+    let req = apply_headers(http.get(parsed), headers)?;
+    let resp = req.send().await.map_err(|e| {
+        AuthError::TokenProvider(format_oauth_transport_error(
+            "token request failed",
+            &e,
+            url,
+        ))
+    })?;
+    let status = resp.status().as_u16();
+    let body = read_oauth_body(resp).await?;
+    Ok((status, body))
+}
+
+/// JSON POST with `Authorization: Bearer`. `parse_token_endpoint` runs
+/// first, then link-local and metadata hosts are rejected, including https.
+/// Loopback stays allowed. `post_form_url` does not grow this exception.
+#[cfg(feature = "net")]
+pub(crate) async fn post_json_bearer(
+    http: &reqwest::Client,
+    url: &str,
+    bearer: &str,
+    headers: &[(&str, &str)],
+    body: &serde_json::Value,
+) -> Result<(u16, String), AuthError> {
+    let parsed = impersonation_endpoint(url)?;
+    let req = apply_headers(http.post(parsed).bearer_auth(bearer).json(body), headers)?;
+    let resp = req.send().await.map_err(|e| {
+        AuthError::TokenProvider(format_oauth_transport_error(
+            "token request failed",
+            &e,
+            url,
+        ))
+    })?;
+    let status = resp.status().as_u16();
+    let text = read_oauth_body(resp).await?;
+    Ok((status, text))
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn parse_allowed_get_url(url: &str, allow: UrlAllow) -> Result<reqwest::Url, AuthError> {
+    let parsed = reqwest::Url::parse(url.trim())
+        .map_err(|e| AuthError::TokenProvider(format!("token url is not a valid URL: {e}")))?;
+    if has_userinfo(&parsed) || !get_url_allowed(&parsed, allow) {
+        return Err(AuthError::TokenProvider(allow_error(allow).into()));
+    }
+    Ok(parsed)
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn impersonation_endpoint(url: &str) -> Result<reqwest::Url, AuthError> {
+    let parsed = parse_token_endpoint(url)?;
+    if has_userinfo(&parsed) || metadata_or_link_local_host(&parsed) {
+        return Err(AuthError::TokenProvider(
+            "GCP impersonation url must not be a metadata or link-local host".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+#[cfg(feature = "net")]
+fn allow_error(allow: UrlAllow) -> &'static str {
+    match allow {
+        UrlAllow::AzureManagedIdentity => {
+            "managed identity url must be https, loopback, or http://169.254.169.254/metadata/"
+        }
+        UrlAllow::GcpCredentialSource => {
+            "GCP credential_source url must be https, loopback, metadata.google.internal/computeMetadata, or 169.254.169.254/metadata or /computeMetadata"
+        }
+    }
+}
+
+#[cfg(feature = "net")]
+fn get_url_allowed(url: &reqwest::Url, allow: UrlAllow) -> bool {
+    if url.scheme().eq_ignore_ascii_case("https") {
+        return !metadata_or_link_local_host(url);
+    }
+    if !url.scheme().eq_ignore_ascii_case("http") {
+        return false;
+    }
+    if crate::profile::is_loopback_http(url.as_str()) {
+        return true;
+    }
+    let path = url.path();
+    let imds = host_is_ipv4(url, std::net::Ipv4Addr::new(169, 254, 169, 254));
+    match allow {
+        UrlAllow::AzureManagedIdentity => imds && path.starts_with("/metadata/"),
+        UrlAllow::GcpCredentialSource => {
+            let gce = host_name(url) == "metadata.google.internal";
+            (gce && path.starts_with("/computeMetadata/"))
+                || (imds
+                    && (path.starts_with("/metadata/") || path.starts_with("/computeMetadata/")))
+        }
+    }
+}
+
+/// Link-local and the metadata names. `169.254.170.2` and `169.254.170.23`
+/// are inside `169.254.0.0/16`, so they stay out of credential GETs.
+#[cfg(feature = "net")]
+fn metadata_or_link_local_host(url: &reqwest::Url) -> bool {
+    if host_name(url) == "metadata.google.internal" {
+        return true;
+    }
+    host_ip(url).is_some_and(is_link_local)
+}
+
+#[cfg(feature = "net")]
+fn has_userinfo(url: &reqwest::Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
+#[cfg(feature = "net")]
+fn host_name(url: &reqwest::Url) -> String {
+    url.host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+#[cfg(feature = "net")]
+fn host_ip(url: &reqwest::Url) -> Option<std::net::IpAddr> {
+    let host = url.host_str()?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    host.parse().ok()
+}
+
+#[cfg(feature = "net")]
+fn host_is_ipv4(url: &reqwest::Url, expected: std::net::Ipv4Addr) -> bool {
+    match host_ip(url) {
+        Some(std::net::IpAddr::V4(ip)) => ip == expected,
+        Some(std::net::IpAddr::V6(ip)) => ip.to_ipv4_mapped() == Some(expected),
+        _ => false,
+    }
+}
+
+#[cfg(feature = "net")]
+fn is_link_local(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => {
+            ip.is_unicast_link_local() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_link_local())
+        }
+    }
+}
+
+#[cfg(feature = "net")]
+fn apply_headers(
+    mut req: reqwest::RequestBuilder,
+    headers: &[(&str, &str)],
+) -> Result<reqwest::RequestBuilder, AuthError> {
+    for (name, value) in headers {
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| AuthError::TokenProvider("credential header name is not valid".into()))?;
+        let value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|_| AuthError::TokenProvider("credential header value is not valid".into()))?;
+        req = req.header(name, value);
+    }
+    Ok(req)
+}
+
 #[cfg(feature = "net")]
 pub(crate) fn parse_token_endpoint(url: &str) -> Result<reqwest::Url, AuthError> {
     let parsed = reqwest::Url::parse(url.trim())
@@ -1232,6 +1412,99 @@ mod tests {
     fn oauth_connect_timeout_is_shorter_than_request_timeout() {
         assert!(OAUTH_CONNECT_TIMEOUT <= Duration::from_secs(5));
         assert!(OAUTH_CONNECT_TIMEOUT < OAUTH_REQUEST_TIMEOUT);
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn credential_get_and_impersonation_post_do_not_share_an_error() {
+        let gcp = parse_allowed_get_url(
+            "http://169.254.170.2/v2/credentials",
+            UrlAllow::GcpCredentialSource,
+        )
+        .expect_err("ecs");
+        let azure = parse_allowed_get_url(
+            "http://169.254.170.2/v2/credentials",
+            UrlAllow::AzureManagedIdentity,
+        )
+        .expect_err("ecs azure");
+        let gcp = gcp.to_string();
+        let azure = azure.to_string();
+        assert!(
+            gcp.contains("GCP credential_source url must be https"),
+            "{gcp}"
+        );
+        assert!(
+            azure.contains(
+                "managed identity url must be https, loopback, or http://169.254.169.254/metadata/"
+            ),
+            "{azure}"
+        );
+        assert!(!gcp.contains("managed identity"), "{gcp}");
+        assert!(!azure.contains("GCP credential_source"), "{azure}");
+
+        let latest = parse_allowed_get_url(
+            "http://169.254.169.254/latest/meta-data/",
+            UrlAllow::GcpCredentialSource,
+        )
+        .expect_err("aws imds")
+        .to_string();
+        assert!(latest.contains("GCP credential_source"), "{latest}");
+
+        parse_allowed_get_url(
+            "http://169.254.169.254/metadata/identity/oauth2/token",
+            UrlAllow::AzureManagedIdentity,
+        )
+        .expect("azure imds path");
+        parse_allowed_get_url(
+            "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token",
+            UrlAllow::GcpCredentialSource,
+        )
+        .expect("gcp metadata path");
+        parse_allowed_get_url(
+            "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+            UrlAllow::GcpCredentialSource,
+        )
+        .expect("gce name");
+        parse_allowed_get_url(
+            "http://metadata.google.internal/computeMetadata/v1/",
+            UrlAllow::AzureManagedIdentity,
+        )
+        .expect_err("gce is not azure");
+        parse_allowed_get_url("http://127.0.0.1:9/token", UrlAllow::GcpCredentialSource)
+            .expect("loopback");
+        parse_allowed_get_url(
+            "https://169.254.169.254/computeMetadata/v1/",
+            UrlAllow::GcpCredentialSource,
+        )
+        .expect_err("https metadata");
+        parse_allowed_get_url(
+            "http://user:pass@127.0.0.1/token",
+            UrlAllow::AzureManagedIdentity,
+        )
+        .expect_err("userinfo");
+
+        let impersonation = impersonation_endpoint("https://169.254.169.254/computeMetadata/v1/")
+            .expect_err("https imds");
+        assert!(
+            impersonation
+                .to_string()
+                .contains("GCP impersonation url must not be a metadata or link-local host"),
+            "{impersonation}"
+        );
+        impersonation_endpoint("https://169.254.170.23/v2/credentials").expect_err("ecs .23");
+        impersonation_endpoint("https://metadata.google.internal/computeMetadata/v1/")
+            .expect_err("gce https");
+        impersonation_endpoint("http://127.0.0.1:9/token").expect("loopback impersonation");
+        impersonation_endpoint(
+            "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/a:generateAccessToken",
+        )
+        .expect("iam");
+        let plain_http =
+            impersonation_endpoint("http://169.254.169.254/metadata/").expect_err("http imds");
+        assert!(
+            plain_http.to_string().contains("token_url must be https"),
+            "{plain_http}"
+        );
     }
 
     #[test]

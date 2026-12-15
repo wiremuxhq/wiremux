@@ -1,4 +1,9 @@
-//! Google Cloud TokenProvider: service-account JWT or user ADC refresh.
+//! Google Cloud TokenProvider.
+//!
+//! Accepts `service_account` (a missing `type` counts as that),
+//! `authorized_user`, `external_account`, and
+//! `impersonated_service_account`. Any other type fails and the error
+//! contains that type. An `executable` credential source fails closed.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,14 +16,18 @@ use tokio::sync::RwLock;
 use crate::TokenProvider;
 use crate::error::AuthError;
 use crate::helpers::{
-    InFlight, MAX_CREDS_BYTES, duration_from_expires_in_secs, lead_or_follow, oauth_http_client,
-    post_form_url, redact_url_origin, vendor_rejected_summary,
+    InFlight, MAX_CREDS_BYTES, UrlAllow, duration_from_expires_in_secs, get_with_headers,
+    lead_or_follow, oauth_http_client, parse_rfc3339, post_form_url, post_json_bearer,
+    redact_url_origin, vendor_rejected_summary,
 };
 
 const DEFAULT_LIFETIME_SECS: u64 = 3600;
 const DEFAULT_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+const DEFAULT_STS_TOKEN_URL: &str = "https://sts.googleapis.com/v1/token";
 const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 const REFRESH_TOKEN: &str = "refresh_token";
 const ADC_FILE: &str = "application_default_credentials.json";
 
@@ -34,7 +43,12 @@ impl CachedToken {
     }
 }
 
-/// Service-account JWT bearer grant, or `authorized_user` ADC refresh.
+/// GCP access tokens from a service-account key or an ADC file.
+///
+/// Accepts `service_account` (including a missing `type`), `authorized_user`,
+/// `external_account`, and `impersonated_service_account`.
+/// Any other type fails and the error contains that type.
+/// An `executable` credential source fails closed.
 #[derive(Clone)]
 pub struct GcpTokenProvider {
     inner: Arc<Inner>,
@@ -45,18 +59,53 @@ enum GcpGrant {
         client_email: String,
         private_key_pem: String,
         scope: String,
+        token_uri: String,
     },
     AuthorizedUser {
         client_id: String,
         client_secret: String,
         refresh_token: String,
         quota_project_id: Option<String>,
+        token_uri: String,
     },
+    ExternalAccount {
+        audience: String,
+        subject_token_type: String,
+        credential_source: CredentialSource,
+        impersonation_url: Option<String>,
+        delegates: Vec<String>,
+        scopes: Vec<String>,
+        quota_project_id: Option<String>,
+        token_url: String,
+    },
+    ImpersonatedServiceAccount {
+        source: Box<GcpGrant>,
+        impersonation_url: String,
+        delegates: Vec<String>,
+        scopes: Vec<String>,
+        quota_project_id: Option<String>,
+    },
+}
+
+enum CredentialSource {
+    File {
+        path: PathBuf,
+        format: SubjectFormat,
+    },
+    Url {
+        url: String,
+        headers: Vec<(String, String)>,
+        format: SubjectFormat,
+    },
+}
+
+enum SubjectFormat {
+    Text,
+    Json { field: String },
 }
 
 struct Inner {
     grant: GcpGrant,
-    token_uri: String,
     http: reqwest::Client,
     force_refresh: AtomicBool,
     state: RwLock<Option<CachedToken>>,
@@ -67,27 +116,54 @@ impl std::fmt::Debug for GcpTokenProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut dbg = f.debug_struct("GcpTokenProvider");
         match &self.inner.grant {
-            GcpGrant::ServiceAccount { client_email, .. } => {
+            GcpGrant::ServiceAccount {
+                client_email,
+                token_uri,
+                ..
+            } => {
                 dbg.field("grant", &"service_account")
                     .field("client_email", client_email)
-                    .field("private_key", &"[REDACTED]");
+                    .field("private_key", &"[REDACTED]")
+                    .field("token_uri", &redact_url_origin(token_uri));
             }
             GcpGrant::AuthorizedUser {
                 client_id,
                 quota_project_id,
+                token_uri,
                 ..
             } => {
                 dbg.field("grant", &"authorized_user")
                     .field("client_id", client_id)
                     .field("client_secret", &"[REDACTED]")
-                    .field("refresh_token", &"[REDACTED]");
+                    .field("refresh_token", &"[REDACTED]")
+                    .field("token_uri", &redact_url_origin(token_uri));
+                if let Some(quota) = quota_project_id {
+                    dbg.field("quota_project_id", quota);
+                }
+            }
+            GcpGrant::ExternalAccount {
+                audience,
+                quota_project_id,
+                ..
+            } => {
+                dbg.field("grant", &"external_account")
+                    .field("audience", audience)
+                    .field("subject_token", &"[REDACTED]");
+                if let Some(quota) = quota_project_id {
+                    dbg.field("quota_project_id", quota);
+                }
+            }
+            GcpGrant::ImpersonatedServiceAccount {
+                quota_project_id, ..
+            } => {
+                dbg.field("grant", &"impersonated_service_account")
+                    .field("source_secret", &"[REDACTED]");
                 if let Some(quota) = quota_project_id {
                     dbg.field("quota_project_id", quota);
                 }
             }
         }
-        dbg.field("token_uri", &redact_url_origin(&self.inner.token_uri))
-            .finish()
+        dbg.finish()
     }
 }
 
@@ -111,6 +187,29 @@ struct AdcFile {
     scope: Option<String>,
     #[serde(default)]
     quota_project_id: Option<String>,
+    #[serde(default)]
+    audience: Option<String>,
+    #[serde(default)]
+    subject_token_type: Option<String>,
+    #[serde(default)]
+    token_url: Option<String>,
+    #[serde(default)]
+    credential_source: Option<serde_json::Value>,
+    #[serde(default)]
+    service_account_impersonation_url: Option<String>,
+    #[serde(default)]
+    scopes: Option<ScopesField>,
+    #[serde(default)]
+    source_credentials: Option<serde_json::Value>,
+    #[serde(default)]
+    delegates: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ScopesField {
+    One(String),
+    Many(Vec<String>),
 }
 
 /// Well-known `gcloud` ADC path (`CLOUDSDK_CONFIG`, else `~/.config/gcloud`).
@@ -139,7 +238,7 @@ pub fn default_adc_path() -> Option<PathBuf> {
 }
 
 impl GcpTokenProvider {
-    /// Build from a service-account key or `authorized_user` ADC JSON file.
+    /// Build from a service-account key or ADC JSON file.
     pub fn from_key_file(path: impl AsRef<Path>) -> Result<Self, AuthError> {
         let path = path.as_ref();
         let meta =
@@ -155,33 +254,21 @@ impl GcpTokenProvider {
         Self::from_key(&text)
     }
 
-    /// Billing project from `authorized_user` ADC `quota_project_id`, if set.
+    /// ADC `quota_project_id` for `authorized_user`, `external_account`,
+    /// and `impersonated_service_account`. `service_account` is `None`.
     #[must_use]
     pub fn quota_project_id(&self) -> Option<&str> {
-        match &self.inner.grant {
-            GcpGrant::AuthorizedUser {
-                quota_project_id, ..
-            } => quota_project_id.as_deref(),
-            GcpGrant::ServiceAccount { .. } => None,
-        }
+        quota_of(&self.inner.grant)
     }
 
-    /// Build from service-account JSON or `authorized_user` ADC JSON.
+    /// Build from service-account JSON or ADC JSON.
     pub fn from_key(json: &str) -> Result<Self, AuthError> {
         let file: AdcFile = serde_json::from_str(json)
             .map_err(|e| AuthError::TokenProvider(format!("GCP credentials: {e}")))?;
-        let token_uri = file
-            .token_uri
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_TOKEN_URI)
-            .to_string();
         let grant = grant_from_adc(file)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 grant,
-                token_uri,
                 http: oauth_http_client()?,
                 force_refresh: AtomicBool::new(false),
                 state: RwLock::new(None),
@@ -190,12 +277,13 @@ impl GcpTokenProvider {
         })
     }
 
-    fn signed_jwt(&self) -> Result<String, AuthError> {
+    fn signed_jwt(grant: &GcpGrant) -> Result<String, AuthError> {
         let GcpGrant::ServiceAccount {
             client_email,
             private_key_pem,
             scope,
-        } = &self.inner.grant
+            token_uri,
+        } = grant
         else {
             return Err(AuthError::TokenProvider(
                 "GCP authorized_user has no JWT key".into(),
@@ -208,7 +296,7 @@ impl GcpTokenProvider {
         let claims = GcpJwtClaims {
             iss: client_email.clone(),
             sub: client_email.clone(),
-            aud: self.inner.token_uri.clone(),
+            aud: token_uri.clone(),
             iat: now,
             exp: now + 3600,
             scope: scope.clone(),
@@ -231,41 +319,7 @@ impl GcpTokenProvider {
                 return Ok(tok.access_token.clone());
             }
         }
-        let (status, body) = match &self.inner.grant {
-            GcpGrant::ServiceAccount { .. } => {
-                let assertion = self.signed_jwt()?;
-                let form = [
-                    ("grant_type", JWT_BEARER),
-                    ("assertion", assertion.as_str()),
-                ];
-                post_form_url(&self.inner.http, &self.inner.token_uri, &form).await?
-            }
-            GcpGrant::AuthorizedUser {
-                client_id,
-                client_secret,
-                refresh_token,
-                ..
-            } => {
-                let form = [
-                    ("grant_type", REFRESH_TOKEN),
-                    ("client_id", client_id.as_str()),
-                    ("client_secret", client_secret.as_str()),
-                    ("refresh_token", refresh_token.as_str()),
-                ];
-                post_form_url(&self.inner.http, &self.inner.token_uri, &form).await?
-            }
-        };
-        if !(200..300).contains(&status) {
-            return Err(AuthError::VendorRejected {
-                status,
-                summary: vendor_rejected_summary(
-                    "GCP token request failed",
-                    &body,
-                    &self.inner.token_uri,
-                ),
-            });
-        }
-        let parsed = parse_gcp_token(&body)?;
+        let parsed = exchange(&self.inner.http, &self.inner.grant).await?;
         if parsed.access_token.trim().is_empty() {
             return Err(AuthError::EmptyWriteRefused);
         }
@@ -297,6 +351,8 @@ struct ParsedGcpToken {
 }
 
 fn grant_from_adc(file: AdcFile) -> Result<GcpGrant, AuthError> {
+    let token_uri =
+        nonempty(file.token_uri.clone()).unwrap_or_else(|| DEFAULT_TOKEN_URI.to_string());
     let kind = file.kind.as_deref().unwrap_or("").trim();
     match kind {
         "authorized_user" => {
@@ -312,15 +368,12 @@ fn grant_from_adc(file: AdcFile) -> Result<GcpGrant, AuthError> {
             if refresh_token.trim().is_empty() {
                 return Err(AuthError::MissingField("GCP refresh_token".into()));
             }
-            let quota_project_id = file
-                .quota_project_id
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
             Ok(GcpGrant::AuthorizedUser {
                 client_id,
                 client_secret,
                 refresh_token,
-                quota_project_id,
+                quota_project_id: nonempty(file.quota_project_id),
+                token_uri,
             })
         }
         "service_account" | "" => {
@@ -340,12 +393,236 @@ fn grant_from_adc(file: AdcFile) -> Result<GcpGrant, AuthError> {
                 client_email,
                 private_key_pem: private_key,
                 scope,
+                token_uri,
+            })
+        }
+        "external_account" => external_grant(file),
+        "impersonated_service_account" => impersonated_grant(file),
+        other => Err(AuthError::TokenProvider(format!(
+            "GCP ADC type `{other}` is not supported (service_account, authorized_user, external_account, or impersonated_service_account)"
+        ))),
+    }
+}
+
+fn external_grant(file: AdcFile) -> Result<GcpGrant, AuthError> {
+    let audience = required(file.audience, "GCP audience")?;
+    let subject_token_type = required(file.subject_token_type, "GCP subject_token_type")?;
+    let source = file
+        .credential_source
+        .ok_or_else(|| AuthError::MissingField("GCP credential_source".into()))?;
+    let credential_source = parse_credential_source(&source)?;
+    let token_url = nonempty(file.token_url).unwrap_or_else(|| DEFAULT_STS_TOKEN_URL.to_string());
+    Ok(GcpGrant::ExternalAccount {
+        audience,
+        subject_token_type,
+        credential_source,
+        impersonation_url: nonempty(file.service_account_impersonation_url),
+        delegates: clean_delegates(file.delegates),
+        scopes: parse_scopes(file.scopes),
+        quota_project_id: nonempty(file.quota_project_id),
+        token_url,
+    })
+}
+
+fn impersonated_grant(file: AdcFile) -> Result<GcpGrant, AuthError> {
+    let impersonation_url = required(
+        file.service_account_impersonation_url,
+        "GCP service_account_impersonation_url",
+    )?;
+    let source_value = file
+        .source_credentials
+        .ok_or_else(|| AuthError::MissingField("GCP source_credentials".into()))?;
+    let kind = source_value
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !matches!(kind, "" | "service_account" | "authorized_user") {
+        return Err(AuthError::TokenProvider(format!(
+            "GCP ADC source type `{kind}` is not supported (service_account or authorized_user)"
+        )));
+    }
+    let source_file: AdcFile = serde_json::from_value(source_value)
+        .map_err(|e| AuthError::TokenProvider(format!("GCP source_credentials: {e}")))?;
+    let source = grant_from_adc(source_file)?;
+    if !matches!(
+        source,
+        GcpGrant::ServiceAccount { .. } | GcpGrant::AuthorizedUser { .. }
+    ) {
+        return Err(AuthError::TokenProvider(
+            "GCP impersonation source must be service_account or authorized_user".into(),
+        ));
+    }
+    let quota_project_id =
+        nonempty(file.quota_project_id).or_else(|| quota_of(&source).map(str::to_owned));
+    Ok(GcpGrant::ImpersonatedServiceAccount {
+        source: Box::new(source),
+        impersonation_url,
+        delegates: clean_delegates(file.delegates),
+        scopes: parse_scopes(file.scopes),
+        quota_project_id,
+    })
+}
+
+fn quota_of(grant: &GcpGrant) -> Option<&str> {
+    match grant {
+        GcpGrant::AuthorizedUser {
+            quota_project_id, ..
+        }
+        | GcpGrant::ExternalAccount {
+            quota_project_id, ..
+        }
+        | GcpGrant::ImpersonatedServiceAccount {
+            quota_project_id, ..
+        } => quota_project_id.as_deref(),
+        GcpGrant::ServiceAccount { .. } => None,
+    }
+}
+
+fn required(value: Option<String>, label: &str) -> Result<String, AuthError> {
+    nonempty(value).ok_or_else(|| AuthError::MissingField(label.into()))
+}
+
+fn nonempty(value: Option<String>) -> Option<String> {
+    value
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+}
+
+fn clean_delegates(delegates: Option<Vec<String>>) -> Vec<String> {
+    delegates
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn parse_scopes(scopes: Option<ScopesField>) -> Vec<String> {
+    let parsed = match scopes {
+        None => Vec::new(),
+        Some(ScopesField::One(text)) => text.split_whitespace().map(str::to_string).collect(),
+        Some(ScopesField::Many(items)) => items
+            .into_iter()
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect(),
+    };
+    if parsed.is_empty() {
+        vec![DEFAULT_SCOPE.to_string()]
+    } else {
+        parsed
+    }
+}
+
+fn parse_credential_source(value: &serde_json::Value) -> Result<CredentialSource, AuthError> {
+    let Some(obj) = value.as_object() else {
+        return Err(AuthError::TokenProvider(
+            "GCP credential_source must be an object".into(),
+        ));
+    };
+    // `environment_id` means a signed AWS GetCallerIdentity, not the url body.
+    if obj.contains_key("environment_id") {
+        return Err(AuthError::TokenProvider(
+            "GCP credential_source environment_id is not supported".into(),
+        ));
+    }
+    if obj.contains_key("executable") {
+        return Err(AuthError::TokenProvider(
+            "GCP credential_source executable is not supported".into(),
+        ));
+    }
+    if obj.contains_key("regional_cred_verification_url") {
+        return Err(AuthError::TokenProvider(
+            "GCP credential_source regional_cred_verification_url is not supported".into(),
+        ));
+    }
+    if obj.contains_key("region_url") {
+        return Err(AuthError::TokenProvider(
+            "GCP credential_source region_url is not supported".into(),
+        ));
+    }
+    let format = parse_subject_format(obj.get("format"))?;
+    if let Some(path) = obj.get("file") {
+        let path = path.as_str().unwrap_or("").trim();
+        if path.is_empty() {
+            return Err(AuthError::MissingField("GCP credential_source file".into()));
+        }
+        return Ok(CredentialSource::File {
+            path: PathBuf::from(path),
+            format,
+        });
+    }
+    if let Some(url) = obj.get("url") {
+        let url = url.as_str().unwrap_or("").trim();
+        if url.is_empty() {
+            return Err(AuthError::MissingField("GCP credential_source url".into()));
+        }
+        let headers = parse_source_headers(obj.get("headers"))?;
+        return Ok(CredentialSource::Url {
+            url: url.to_string(),
+            headers,
+            format,
+        });
+    }
+    Err(AuthError::TokenProvider(
+        "GCP credential_source is not a file or url".into(),
+    ))
+}
+
+fn parse_subject_format(value: Option<&serde_json::Value>) -> Result<SubjectFormat, AuthError> {
+    let Some(value) = value else {
+        return Ok(SubjectFormat::Text);
+    };
+    let ty = value
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("text")
+        .trim();
+    match ty {
+        "" | "text" => Ok(SubjectFormat::Text),
+        "json" => {
+            let field = value
+                .get("subject_token_field_name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if field.is_empty() {
+                return Err(AuthError::MissingField(
+                    "GCP subject_token_field_name".into(),
+                ));
+            }
+            Ok(SubjectFormat::Json {
+                field: field.to_string(),
             })
         }
         other => Err(AuthError::TokenProvider(format!(
-            "GCP ADC type `{other}` is not supported (service_account or authorized_user)"
+            "GCP credential_source format `{other}` is not supported"
         ))),
     }
+}
+
+fn parse_source_headers(
+    value: Option<&serde_json::Value>,
+) -> Result<Vec<(String, String)>, AuthError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let Some(obj) = value.as_object() else {
+        return Err(AuthError::TokenProvider(
+            "GCP credential_source headers must be an object".into(),
+        ));
+    };
+    let mut headers = Vec::with_capacity(obj.len());
+    for (name, item) in obj {
+        let Some(text) = item.as_str() else {
+            return Err(AuthError::TokenProvider(
+                "GCP credential_source header values must be strings".into(),
+            ));
+        };
+        headers.push((name.clone(), text.to_string()));
+    }
+    Ok(headers)
 }
 
 fn parse_gcp_token(body: &str) -> Result<ParsedGcpToken, AuthError> {
@@ -369,6 +646,288 @@ fn parse_gcp_token(body: &str) -> Result<ParsedGcpToken, AuthError> {
         access_token,
         expires_in,
     })
+}
+
+async fn exchange(http: &reqwest::Client, grant: &GcpGrant) -> Result<ParsedGcpToken, AuthError> {
+    match grant {
+        GcpGrant::ServiceAccount { .. } | GcpGrant::AuthorizedUser { .. } => {
+            exchange_direct(http, grant).await
+        }
+        GcpGrant::ExternalAccount {
+            audience,
+            subject_token_type,
+            credential_source,
+            impersonation_url,
+            delegates,
+            scopes,
+            quota_project_id,
+            token_url,
+        } => {
+            let subject = subject_token(http, credential_source).await?;
+            let sts = sts_exchange(
+                http,
+                token_url,
+                audience,
+                subject_token_type,
+                &subject,
+                scopes,
+                quota_project_id.as_deref(),
+            )
+            .await?;
+            match impersonation_url {
+                Some(url) => {
+                    impersonate(
+                        http,
+                        url,
+                        &sts.access_token,
+                        scopes,
+                        delegates,
+                        quota_project_id.as_deref(),
+                    )
+                    .await
+                }
+                None => Ok(sts),
+            }
+        }
+        GcpGrant::ImpersonatedServiceAccount {
+            source,
+            impersonation_url,
+            delegates,
+            scopes,
+            quota_project_id,
+        } => {
+            let source_token = exchange_direct(http, source).await?;
+            impersonate(
+                http,
+                impersonation_url,
+                &source_token.access_token,
+                scopes,
+                delegates,
+                quota_project_id.as_deref(),
+            )
+            .await
+        }
+    }
+}
+
+async fn exchange_direct(
+    http: &reqwest::Client,
+    grant: &GcpGrant,
+) -> Result<ParsedGcpToken, AuthError> {
+    match grant {
+        GcpGrant::ServiceAccount { token_uri, .. } => {
+            let assertion = GcpTokenProvider::signed_jwt(grant)?;
+            let form = [
+                ("grant_type", JWT_BEARER),
+                ("assertion", assertion.as_str()),
+            ];
+            token_from_form(http, token_uri, &form).await
+        }
+        GcpGrant::AuthorizedUser {
+            client_id,
+            client_secret,
+            refresh_token,
+            token_uri,
+            ..
+        } => {
+            let form = [
+                ("grant_type", REFRESH_TOKEN),
+                ("client_id", client_id.as_str()),
+                ("client_secret", client_secret.as_str()),
+                ("refresh_token", refresh_token.as_str()),
+            ];
+            token_from_form(http, token_uri, &form).await
+        }
+        GcpGrant::ExternalAccount { .. } | GcpGrant::ImpersonatedServiceAccount { .. } => {
+            Err(AuthError::TokenProvider(
+                "GCP impersonation source must be service_account or authorized_user".into(),
+            ))
+        }
+    }
+}
+
+async fn token_from_form(
+    http: &reqwest::Client,
+    url: &str,
+    form: &[(&str, &str)],
+) -> Result<ParsedGcpToken, AuthError> {
+    let (status, body) = post_form_url(http, url, form).await?;
+    if !(200..300).contains(&status) {
+        return Err(AuthError::VendorRejected {
+            status,
+            summary: vendor_rejected_summary("GCP token request failed", &body, url),
+        });
+    }
+    parse_gcp_token(&body)
+}
+
+async fn sts_exchange(
+    http: &reqwest::Client,
+    token_url: &str,
+    audience: &str,
+    subject_token_type: &str,
+    subject_token: &str,
+    scopes: &[String],
+    quota_project_id: Option<&str>,
+) -> Result<ParsedGcpToken, AuthError> {
+    let scope = scopes.join(" ");
+    let options = quota_project_id.map(|id| serde_json::json!({ "userProject": id }).to_string());
+    let mut form = vec![
+        ("grant_type", TOKEN_EXCHANGE),
+        ("audience", audience),
+        ("requested_token_type", ACCESS_TOKEN_TYPE),
+        ("subject_token", subject_token),
+        ("subject_token_type", subject_token_type),
+        ("scope", scope.as_str()),
+    ];
+    if let Some(options) = options.as_deref() {
+        form.push(("options", options));
+    }
+    token_from_form(http, token_url, &form).await
+}
+
+async fn impersonate(
+    http: &reqwest::Client,
+    url: &str,
+    bearer: &str,
+    scopes: &[String],
+    delegates: &[String],
+    quota_project_id: Option<&str>,
+) -> Result<ParsedGcpToken, AuthError> {
+    let mut body = serde_json::json!({
+        "scope": scopes,
+        "lifetime": "3600s",
+    });
+    if !delegates.is_empty() {
+        body["delegates"] = serde_json::json!(delegates);
+    }
+    let headers: Vec<(&str, &str)> = quota_project_id
+        .map(|quota| vec![("x-goog-user-project", quota)])
+        .unwrap_or_default();
+    let (status, text) = post_json_bearer(http, url, bearer, &headers, &body).await?;
+    if !(200..300).contains(&status) {
+        return Err(AuthError::VendorRejected {
+            status,
+            summary: vendor_rejected_summary("GCP impersonation request failed", &text, url),
+        });
+    }
+    parse_impersonation_token(&text)
+}
+
+fn parse_impersonation_token(body: &str) -> Result<ParsedGcpToken, AuthError> {
+    let doc: serde_json::Value = serde_json::from_str(body).map_err(|e| {
+        AuthError::TokenProvider(format!("GCP impersonation response is not JSON: {e}"))
+    })?;
+    let access_token = doc
+        .get("accessToken")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if access_token.is_empty() {
+        return Err(AuthError::TokenProvider(
+            "GCP impersonation response has no accessToken".into(),
+        ));
+    }
+    let expires_in = match doc
+        .get("expireTime")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        Some(text) => Some(lifetime_secs_until(text)),
+        None => Some(DEFAULT_LIFETIME_SECS),
+    };
+    Ok(ParsedGcpToken {
+        access_token,
+        expires_in,
+    })
+}
+
+fn lifetime_secs_until(expire_time: &str) -> u64 {
+    let Ok(when) = parse_rfc3339(expire_time) else {
+        return DEFAULT_LIFETIME_SECS;
+    };
+    when.duration_since(SystemTime::now())
+        .map(|wait| wait.as_secs())
+        .unwrap_or(0)
+}
+
+async fn subject_token(
+    http: &reqwest::Client,
+    source: &CredentialSource,
+) -> Result<String, AuthError> {
+    match source {
+        CredentialSource::File { path, format } => {
+            let text = read_subject_file(path)?;
+            token_from_format(&text, format)
+        }
+        CredentialSource::Url {
+            url,
+            headers,
+            format,
+        } => {
+            let header_refs: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            let (status, body) =
+                get_with_headers(http, url, &header_refs, UrlAllow::GcpCredentialSource).await?;
+            if !(200..300).contains(&status) {
+                return Err(AuthError::VendorRejected {
+                    status,
+                    summary: vendor_rejected_summary(
+                        "GCP credential_source request failed",
+                        &body,
+                        url,
+                    ),
+                });
+            }
+            token_from_format(&body, format)
+        }
+    }
+}
+
+fn read_subject_file(path: &Path) -> Result<String, AuthError> {
+    let meta =
+        std::fs::metadata(path).map_err(|err| AuthError::io(Some(path.to_path_buf()), err))?;
+    if meta.len() > MAX_CREDS_BYTES {
+        return Err(AuthError::TokenProvider(format!(
+            "GCP credential_source file too large ({} bytes)",
+            meta.len()
+        )));
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| AuthError::io(Some(path.to_path_buf()), err))?;
+    if text.len() as u64 > MAX_CREDS_BYTES {
+        return Err(AuthError::TokenProvider(format!(
+            "GCP credential_source file too large ({} bytes)",
+            text.len()
+        )));
+    }
+    Ok(text)
+}
+
+fn token_from_format(text: &str, format: &SubjectFormat) -> Result<String, AuthError> {
+    let token = match format {
+        SubjectFormat::Text => text.trim().to_string(),
+        SubjectFormat::Json { field } => {
+            let doc: serde_json::Value = serde_json::from_str(text).map_err(|err| {
+                AuthError::TokenProvider(format!("GCP subject token is not JSON: {err}"))
+            })?;
+            doc.get(field)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        }
+    };
+    if token.is_empty() {
+        return Err(AuthError::TokenProvider(
+            "GCP subject token is empty".into(),
+        ));
+    }
+    Ok(token)
 }
 
 impl TokenProvider for GcpTokenProvider {
@@ -637,13 +1196,238 @@ c+5RXVheoFNjzJpbLyOIeEEttw==
         assert_eq!(p.quota_project_id(), None);
     }
 
-    #[test]
-    fn external_account_adc_is_refused() {
+    fn contains_token_exchange(req: &str) -> bool {
+        req.contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange")
+            || req.contains("grant_type=urn:ietf:params:oauth:grant-type:token-exchange")
+    }
+
+    fn contains_audience(req: &str, audience: &str) -> bool {
+        req.contains(audience) || req.contains(&audience.replace('/', "%2F"))
+    }
+
+    fn external_account_json(
+        audience: &str,
+        credential_source: serde_json::Value,
+        token_url: &str,
+        impersonation_url: Option<&str>,
+        delegates: Option<Vec<&str>>,
+        quota_project_id: Option<&str>,
+    ) -> String {
+        let mut body = serde_json::json!({
+            "type": "external_account",
+            "audience": audience,
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": token_url,
+            "credential_source": credential_source,
+        });
+        if let Some(url) = impersonation_url {
+            body["service_account_impersonation_url"] = serde_json::json!(url);
+        }
+        if let Some(delegates) = delegates {
+            body["delegates"] = serde_json::json!(delegates);
+        }
+        if let Some(quota) = quota_project_id {
+            body["quota_project_id"] = serde_json::json!(quota);
+        }
+        body.to_string()
+    }
+
+    #[tokio::test]
+    async fn gcp_external_account_adc_returns_a_token() {
+        const AUDIENCE: &str = "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/pool/providers/prov";
+        let (cred_url, cred_handle) = spawn_http_server(200, r#"{"access_token":"subject-tok"}"#);
+        let (sts_url, sts_handle) = spawn_http_server(
+            200,
+            r#"{"access_token":"sts-tok","expires_in":3600,"token_type":"Bearer"}"#,
+        );
+        let (imp_url, imp_handle) = spawn_http_server(
+            200,
+            r#"{"accessToken":"imp-tok","expireTime":"2030-01-01T00:00:00Z"}"#,
+        );
+        let impersonated = external_account_json(
+            AUDIENCE,
+            serde_json::json!({
+                "url": cred_url,
+                "format": {"type": "json", "subject_token_field_name": "access_token"}
+            }),
+            &sts_url,
+            Some(&imp_url),
+            Some(vec![
+                "projects/-/serviceAccounts/delegate@example.iam.gserviceaccount.com",
+            ]),
+            Some("billing-proj"),
+        );
+        let provider = GcpTokenProvider::from_key(&impersonated).expect("from_key");
+        assert_eq!(provider.quota_project_id(), Some("billing-proj"));
+        let token = provider.get_token().await.expect("token");
+        assert_eq!(token, "imp-tok");
+        assert_ne!(token, "subject-tok");
+        assert_ne!(token, "sts-tok");
+        let cred_req = cred_handle.join().expect("cred");
+        let sts_req = sts_handle.join().expect("sts");
+        let imp_req = imp_handle.join().expect("imp");
+        assert!(cred_req.starts_with("GET"), "{cred_req}");
+        assert!(contains_audience(&sts_req, AUDIENCE), "{sts_req}");
+        assert!(contains_token_exchange(&sts_req), "{sts_req}");
+        assert!(sts_req.contains("subject-tok"), "{sts_req}");
+        assert!(sts_req.contains("billing-proj"), "{sts_req}");
+        let imp_lower = imp_req.to_ascii_lowercase();
+        assert!(
+            imp_lower.contains("authorization: bearer sts-tok"),
+            "{imp_req}"
+        );
+        assert!(
+            imp_req.contains("delegate@example.iam.gserviceaccount.com"),
+            "{imp_req}"
+        );
+        assert!(imp_lower.contains("x-goog-user-project"), "{imp_req}");
+        assert!(!imp_req.contains("client_secret"), "{imp_req}");
+
+        let (cred_url, cred_handle) = spawn_http_server(200, r#"{"access_token":"subject-tok"}"#);
+        let (sts_url, sts_handle) =
+            spawn_http_server(200, r#"{"access_token":"sts-tok","expires_in":3600}"#);
+        let plain = external_account_json(
+            AUDIENCE,
+            serde_json::json!({
+                "url": cred_url,
+                "format": {"type": "json", "subject_token_field_name": "access_token"}
+            }),
+            &sts_url,
+            None,
+            Some(vec![
+                "projects/-/serviceAccounts/ignored-delegate@example.iam.gserviceaccount.com",
+            ]),
+            None,
+        );
+        let provider = GcpTokenProvider::from_key(&plain).expect("sts only");
+        let token = provider.get_token().await.expect("sts token");
+        assert_eq!(token, "sts-tok");
+        assert_ne!(token, "imp-tok");
+        assert_ne!(token, "subject-tok");
+        let sts_req = sts_handle.join().expect("sts only");
+        assert!(sts_req.contains("subject-tok"), "{sts_req}");
+        assert!(
+            !sts_req.contains("ignored-delegate@example.iam.gserviceaccount.com"),
+            "{sts_req}"
+        );
+        let _ = cred_handle.join();
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let text_path = dir.path().join("subject.txt");
+        std::fs::write(&text_path, "subject-file-tok").expect("write text");
+        let (sts_url, sts_handle) =
+            spawn_http_server(200, r#"{"access_token":"sts-file-tok","expires_in":3600}"#);
+        let text_file = external_account_json(
+            AUDIENCE,
+            serde_json::json!({
+                "file": text_path.to_str().expect("utf8"),
+                "format": {"type": "text"}
+            }),
+            &sts_url,
+            None,
+            None,
+            None,
+        );
+        let provider = GcpTokenProvider::from_key(&text_file).expect("text file");
+        assert_eq!(
+            provider.get_token().await.expect("text token"),
+            "sts-file-tok"
+        );
+        let sts_req = sts_handle.join().expect("text sts");
+        assert!(sts_req.contains("subject-file-tok"), "{sts_req}");
+
+        let json_path = dir.path().join("subject.json");
+        std::fs::write(&json_path, r#"{"access_token":"subject-json"}"#).expect("write json");
+        let (sts_url, sts_handle) =
+            spawn_http_server(200, r#"{"access_token":"sts-json-tok","expires_in":3600}"#);
+        let json_file = external_account_json(
+            AUDIENCE,
+            serde_json::json!({
+                "file": json_path.to_str().expect("utf8"),
+                "format": {"type": "json", "subject_token_field_name": "access_token"}
+            }),
+            &sts_url,
+            None,
+            None,
+            None,
+        );
+        let provider = GcpTokenProvider::from_key(&json_file).expect("json file");
+        let token = provider.get_token().await.expect("json token");
+        assert_eq!(token, "sts-json-tok");
+        assert_ne!(token, "subject-json");
+        let sts_req = sts_handle.join().expect("json sts");
+        assert!(sts_req.contains("subject-json"), "{sts_req}");
+        assert!(!sts_req.contains("subject-file-tok"), "{sts_req}");
+
+        let err = GcpTokenProvider::from_key(r#"{"type":"not-a-real-adc"}"#).expect_err("type");
+        assert!(err.to_string().contains("not-a-real-adc"), "{err}");
         let err = GcpTokenProvider::from_key(
-            r#"{"type":"external_account","audience":"//iam.googleapis.com/x"}"#,
+            r#"{"type":"external_account","audience":"//iam","subject_token_type":"urn:x","credential_source":{"environment_id":"aws1","url":"http://127.0.0.1:1/latest","region_url":"http://127.0.0.1:1/region"}}"#,
         )
-        .expect_err("wif");
-        assert!(err.to_string().contains("external_account"), "{err}");
+        .expect_err("aws");
+        assert!(err.to_string().contains("environment_id"), "{err}");
+        let err = GcpTokenProvider::from_key(
+            r#"{"type":"external_account","audience":"//iam","subject_token_type":"urn:x","credential_source":{"executable":{"command":"cat"}}}"#,
+        )
+        .expect_err("executable");
+        assert!(err.to_string().contains("executable"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn gcp_impersonated_service_account_adc_returns_a_token() {
+        let (src_url, src_handle) =
+            spawn_http_server(200, r#"{"access_token":"src-tok","expires_in":3600}"#);
+        let (imp_url, imp_handle) = spawn_http_server(
+            200,
+            r#"{"accessToken":"imp-tok","expireTime":"2030-01-01T00:00:00Z"}"#,
+        );
+        let json = serde_json::json!({
+            "type": "impersonated_service_account",
+            "service_account_impersonation_url": imp_url,
+            "delegates": ["projects/-/serviceAccounts/delegate@example.iam.gserviceaccount.com"],
+            "source_credentials": {
+                "type": "authorized_user",
+                "client_id": "123.apps.googleusercontent.com",
+                "client_secret": "user-secret",
+                "refresh_token": "1//refresh-me",
+                "token_uri": src_url,
+                "quota_project_id": "from-source"
+            }
+        });
+        let provider = GcpTokenProvider::from_key(&json.to_string()).expect("from_key");
+        assert_eq!(provider.quota_project_id(), Some("from-source"));
+        assert_eq!(provider.get_token().await.expect("token"), "imp-tok");
+        let src_req = src_handle.join().expect("source");
+        let imp_req = imp_handle.join().expect("imp");
+        assert!(src_req.contains("grant_type=refresh_token"), "{src_req}");
+        let imp_lower = imp_req.to_ascii_lowercase();
+        assert!(
+            imp_lower.contains("authorization: bearer src-tok"),
+            "{imp_req}"
+        );
+        assert!(!imp_req.contains("client_secret"), "{imp_req}");
+        assert!(!imp_req.contains("user-secret"), "{imp_req}");
+
+        let outer = serde_json::json!({
+            "type": "impersonated_service_account",
+            "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/a:generateAccessToken",
+            "quota_project_id": "outer-proj",
+            "source_credentials": {
+                "type": "authorized_user",
+                "client_id": "123.apps.googleusercontent.com",
+                "client_secret": "user-secret",
+                "refresh_token": "1//refresh-me",
+                "token_uri": DEFAULT_TOKEN_URI,
+                "quota_project_id": "from-source"
+            }
+        });
+        let provider = GcpTokenProvider::from_key(&outer.to_string()).expect("outer quota");
+        assert_eq!(provider.quota_project_id(), Some("outer-proj"));
+        let nested = GcpTokenProvider::from_key(
+            r#"{"type":"impersonated_service_account","service_account_impersonation_url":"https://iamcredentials.googleapis.com/v1/a:generateAccessToken","source_credentials":{"type":"external_account","audience":"//iam"}}"#,
+        )
+        .expect_err("nested");
+        assert!(nested.to_string().contains("external_account"), "{nested}");
     }
 
     #[tokio::test]
