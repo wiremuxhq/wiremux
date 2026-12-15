@@ -982,6 +982,7 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
             .iter()
             .filter_map(|part| {
                 let (part, mode) = super::peel_prompt_cache_all(part);
+                let mut document_sidecars = None;
                 let mut value = match part {
                     IrPart::Text(text) => json!({"type": text_ty, "text": text}),
                     IrPart::ImageUrl {
@@ -1016,8 +1017,21 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                         source,
                         media_type,
                         name,
-                        ..
-                    } => encode_document(source, media_type, name.as_deref(), text_ty, report)?,
+                        citations_enabled,
+                        context,
+                    } => {
+                        let (doc, cites, ctx) = encode_document(
+                            source,
+                            media_type,
+                            name.as_deref(),
+                            *citations_enabled,
+                            context.as_deref(),
+                            text_ty,
+                            report,
+                        )?;
+                        document_sidecars = Some((cites, ctx));
+                        doc
+                    }
                     IrPart::Audio { data, format } => {
                         if data.trim().is_empty() {
                             report.record("part.audio", LossAction::Drop, "audio data is empty");
@@ -1049,14 +1063,21 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                                     source,
                                     media_type,
                                     name,
-                                    ..
-                                } => encode_document(
-                                    &source,
-                                    &media_type,
-                                    name.as_deref(),
-                                    text_ty,
-                                    report,
-                                )?,
+                                    citations_enabled,
+                                    context,
+                                } => {
+                                    let (doc, cites, ctx) = encode_document(
+                                        &source,
+                                        &media_type,
+                                        name.as_deref(),
+                                        citations_enabled,
+                                        context.as_deref(),
+                                        text_ty,
+                                        report,
+                                    )?;
+                                    document_sidecars = Some((cites, ctx));
+                                    doc
+                                }
                                 IrPart::Audio { data, format } => {
                                     if data.trim().is_empty() {
                                         report.record(
@@ -1099,6 +1120,14 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                     report.record(path, LossAction::Drop, detail);
                     return None;
                 }
+                if let Some((cites, ctx)) = document_sidecars {
+                    super::note_dropped_document_sidecar(
+                        cites,
+                        ctx.as_deref(),
+                        "Responses",
+                        report,
+                    );
+                }
                 super::apply_prompt_cache(&mut value, mode, true, report);
                 Some(value)
             })
@@ -1115,13 +1144,18 @@ fn assistant_input_loss(ty: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Sidecars ride the `Some` so the caller can record them after it keeps
+/// the value. Assistant `input_file` is dropped after this returns.
 fn encode_document(
     source: &IrDocumentSource,
     media_type: &str,
     name: Option<&str>,
+    citations_enabled: Option<bool>,
+    context: Option<&str>,
     text_ty: &str,
     report: &mut LossReport,
-) -> Option<Value> {
+) -> Option<(Value, Option<bool>, Option<String>)> {
+    let kept = || (citations_enabled, context.map(str::to_owned));
     if let IrDocumentSource::S3 { .. } = source {
         report.record(
             "part.document",
@@ -1136,7 +1170,8 @@ fn encode_document(
             LossAction::Degrade,
             "plain text document becomes text",
         );
-        return Some(json!({ "type": text_ty, "text": data }));
+        let (cites, ctx) = kept();
+        return Some((json!({ "type": text_ty, "text": data }), cites, ctx));
     }
     let mut obj = json!({ "type": "input_file" });
     if let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1169,7 +1204,8 @@ fn encode_document(
             obj["file_id"] = json!(id);
         }
     }
-    Some(obj)
+    let (cites, ctx) = kept();
+    Some((obj, cites, ctx))
 }
 
 fn encode_function_output(
@@ -1236,13 +1272,26 @@ fn encode_function_output(
                 source,
                 media_type,
                 name,
-                ..
+                citations_enabled,
+                context,
             } => {
-                if let Some(value) =
-                    encode_document(source, media_type, name.as_deref(), "input_text", report)
-                {
+                if let Some((value, cites, ctx)) = encode_document(
+                    source,
+                    media_type,
+                    name.as_deref(),
+                    *citations_enabled,
+                    context.as_deref(),
+                    "input_text",
+                    report,
+                ) {
                     content.push(value);
                     kept_structured = true;
+                    super::note_dropped_document_sidecar(
+                        cites,
+                        ctx.as_deref(),
+                        "Responses",
+                        report,
+                    );
                 }
             }
             IrPart::Raw { type_name, raw } if type_name == "json" && ordered_text => {

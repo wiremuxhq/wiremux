@@ -1097,8 +1097,16 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Value {
                         source,
                         media_type,
                         name,
-                        ..
-                    } => encode_document(source, media_type, name.as_deref(), report),
+                        citations_enabled,
+                        context,
+                    } => encode_document(
+                        source,
+                        media_type,
+                        name.as_deref(),
+                        *citations_enabled,
+                        context.as_deref(),
+                        report,
+                    ),
                     IrPart::Audio { data, format } => json!({
                         "type": "input_audio",
                         "input_audio": { "data": data, "format": format }
@@ -1125,8 +1133,16 @@ fn encode_parts(parts: &[IrPart], report: &mut LossReport) -> Value {
                                 source,
                                 media_type,
                                 name,
-                                ..
-                            } => encode_document(&source, &media_type, name.as_deref(), report),
+                                citations_enabled,
+                                context,
+                            } => encode_document(
+                                &source,
+                                &media_type,
+                                name.as_deref(),
+                                citations_enabled,
+                                context.as_deref(),
+                                report,
+                            ),
                             IrPart::Audio { data, format } => {
                                 if data.trim().is_empty() {
                                     report.record(
@@ -1166,6 +1182,8 @@ fn encode_document(
     source: &IrDocumentSource,
     media_type: &str,
     name: Option<&str>,
+    citations_enabled: Option<bool>,
+    context: Option<&str>,
     report: &mut LossReport,
 ) -> Value {
     if matches!(source, IrDocumentSource::Text(_)) {
@@ -1176,27 +1194,31 @@ fn encode_document(
         );
     }
     let filename = super::document_filename(name, media_type);
-    match source {
-        IrDocumentSource::Text(data) => json!({"type": "text", "text": data}),
-        IrDocumentSource::Base64(data) => {
+    // URL, S3, and an empty file id are not the file. The caller still
+    // pushes that empty text, so sidecars stay off those branches.
+    let (value, kept) = match source {
+        IrDocumentSource::Text(data) => (json!({"type": "text", "text": data}), true),
+        IrDocumentSource::Base64(data) => (
             json!({
                 "type": "file",
                 "file": {
                     "filename": filename,
                     "file_data": format!("data:{media_type};base64,{data}")
                 }
-            })
-        }
+            }),
+            true,
+        ),
         IrDocumentSource::FileId(id) => {
             if id.trim().is_empty() {
                 report.record("part.document", LossAction::Drop, "file id is empty");
-                return json!({"type": "text", "text": ""});
+                (json!({"type": "text", "text": ""}), false)
+            } else {
+                let mut file = json!({ "file_id": id });
+                if let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                    file["filename"] = json!(name);
+                }
+                (json!({ "type": "file", "file": file }), true)
             }
-            let mut file = json!({ "file_id": id });
-            if let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) {
-                file["filename"] = json!(name);
-            }
-            json!({ "type": "file", "file": file })
         }
         IrDocumentSource::Url(_) | IrDocumentSource::S3 { .. } => {
             report.record(
@@ -1204,9 +1226,18 @@ fn encode_document(
                 LossAction::Drop,
                 "document url has no Chat Completions slot",
             );
-            json!({"type": "text", "text": ""})
+            (json!({"type": "text", "text": ""}), false)
         }
+    };
+    if kept {
+        super::note_dropped_document_sidecar(
+            citations_enabled,
+            context,
+            "Chat Completions",
+            report,
+        );
     }
+    value
 }
 
 fn chat_string_role(raw: &Value) -> bool {
@@ -1919,6 +1950,235 @@ mod tests {
         assert!(
             report.events.iter().any(|event| {
                 event.action == LossAction::Drop && event.detail.contains("document url")
+            }),
+            "{report:?}"
+        );
+    }
+
+    fn cited_pdf(citations: Option<bool>, context: Option<&str>) -> IrPart {
+        IrPart::Document {
+            source: crate::IrDocumentSource::Base64("AAAA".into()),
+            media_type: "application/pdf".into(),
+            name: None,
+            citations_enabled: citations,
+            context: context.map(str::to_owned),
+        }
+    }
+
+    fn user_with_document(citations: Option<bool>, context: Option<&str>) -> crate::IrRequest {
+        crate::IrRequest::new(
+            "m",
+            vec![crate::IrItem::User {
+                parts: vec![IrPart::Text("see".into()), cited_pdf(citations, context)],
+            }],
+        )
+    }
+
+    fn encode_named(
+        wire: crate::Wire,
+        name: &str,
+        ir: &crate::IrRequest,
+    ) -> (serde_json::Value, crate::LossReport) {
+        let profile = crate::parse_profile_str(&format!(
+            "schema_version = 1\nid = \"t\"\nwire = \"{name}\"\n"
+        ))
+        .expect("profile");
+        let (bytes, report) = crate::encode(wire, ir, &profile).expect(name);
+        let body = serde_json::from_slice(&bytes).expect("json");
+        (body, report)
+    }
+
+    fn drops<'a>(report: &'a crate::LossReport, path: &str) -> Vec<&'a crate::LossEvent> {
+        report
+            .events
+            .iter()
+            .filter(|event| event.action == LossAction::Drop && event.path == path)
+            .collect()
+    }
+
+    fn has_key(value: &serde_json::Value, key: &str) -> bool {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.contains_key(key) || map.values().any(|child| has_key(child, key))
+            }
+            serde_json::Value::Array(items) => items.iter().any(|child| has_key(child, key)),
+            _ => false,
+        }
+    }
+
+    fn assert_sidecar_pair(report: &crate::LossReport, citations: usize, context: usize) {
+        let cites = drops(report, "part.document.citations");
+        let ctx = drops(report, "part.document.context");
+        assert_eq!(cites.len(), citations, "{report:?}");
+        assert_eq!(ctx.len(), context, "{report:?}");
+        for event in cites {
+            assert!(event.detail.contains("citations"), "{}", event.detail);
+            assert!(!event.detail.contains("page 2"), "{}", event.detail);
+        }
+        for event in ctx {
+            assert!(event.detail.contains("context"), "{}", event.detail);
+            assert!(!event.detail.contains("page 2"), "{}", event.detail);
+        }
+    }
+
+    #[test]
+    fn chat_document_citations_record_a_drop() {
+        let cited = user_with_document(Some(true), Some("page 2"));
+        let quiet = user_with_document(None, None);
+        let disabled = user_with_document(Some(false), None);
+
+        for (wire, name) in [
+            (crate::Wire::ChatCompletions, "chat-completions"),
+            (crate::Wire::Responses, "responses"),
+            (crate::Wire::Gemini, "gemini"),
+        ] {
+            let (body, report) = encode_named(wire, name, &cited);
+            let text = body.to_string();
+            assert!(text.contains("AAAA"), "{name} dropped the file: {text}");
+            assert!(!text.contains("page 2"), "{name} wrote context: {text}");
+            assert!(
+                !has_key(&body, "citations"),
+                "{name} wrote citations: {text}"
+            );
+            assert_sidecar_pair(&report, 1, 1);
+
+            let (body, report) = encode_named(wire, name, &disabled);
+            assert!(
+                body.to_string().contains("AAAA"),
+                "{name} dropped a citations false file"
+            );
+            assert_sidecar_pair(&report, 1, 0);
+        }
+
+        let (body, report) = encode_named(crate::Wire::ChatCompletions, "chat-completions", &quiet);
+        assert!(body.to_string().contains("AAAA"), "{body}");
+        assert_sidecar_pair(&report, 0, 0);
+
+        let (body, report) = encode_named(crate::Wire::Messages, "messages", &cited);
+        assert_eq!(
+            body.pointer("/messages/0/content/1/citations/enabled")
+                .and_then(serde_json::Value::as_bool),
+            Some(true),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/1/context")
+                .and_then(serde_json::Value::as_str),
+            Some("page 2"),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/1/source/data")
+                .and_then(serde_json::Value::as_str),
+            Some("AAAA"),
+            "{body}"
+        );
+        assert_sidecar_pair(&report, 0, 0);
+
+        let (body, report) = encode_named(crate::Wire::Converse, "converse", &cited);
+        assert_eq!(
+            body.pointer("/messages/0/content/1/document/citations/enabled")
+                .and_then(serde_json::Value::as_bool),
+            Some(true),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/1/document/context")
+                .and_then(serde_json::Value::as_str),
+            Some("page 2"),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/1/document/source/bytes")
+                .and_then(serde_json::Value::as_str),
+            Some("AAAA"),
+            "{body}"
+        );
+        assert_sidecar_pair(&report, 0, 0);
+
+        let tool_doc = crate::IrRequest::new(
+            "m",
+            vec![crate::IrItem::FunctionOutput {
+                call_id: "call-1".into(),
+                output: String::new(),
+                parts: vec![cited_pdf(Some(true), Some("page 2"))],
+                is_error: false,
+            }],
+        );
+        let (body, report) =
+            encode_named(crate::Wire::ChatCompletions, "chat-completions", &tool_doc);
+        assert!(!body.to_string().contains("AAAA"), "{body}");
+        assert!(!body.to_string().contains("page 2"), "{body}");
+        assert_sidecar_pair(&report, 0, 0);
+        assert!(
+            report.events.iter().any(|event| {
+                event.action == LossAction::Drop
+                    && event.path == "items[0].part"
+                    && event
+                        .detail
+                        .contains("tool result document, video, or search result has no slot")
+            }),
+            "{report:?}"
+        );
+
+        let (body, report) = encode_named(crate::Wire::Gemini, "gemini", &tool_doc);
+        let text = body.to_string();
+        assert!(text.contains("AAAA"), "{text}");
+        assert!(text.contains("inlineData"), "{text}");
+        assert!(!text.contains("page 2"), "{text}");
+        assert_sidecar_pair(&report, 1, 1);
+
+        let url_doc = crate::IrRequest::new(
+            "m",
+            vec![crate::IrItem::FunctionOutput {
+                call_id: "call-1".into(),
+                output: String::new(),
+                parts: vec![IrPart::Document {
+                    source: crate::IrDocumentSource::Url("https://example.com/a.pdf".into()),
+                    media_type: "application/pdf".into(),
+                    name: None,
+                    citations_enabled: Some(true),
+                    context: Some("page 2".into()),
+                }],
+                is_error: false,
+            }],
+        );
+        let (body, report) = encode_named(crate::Wire::Gemini, "gemini", &url_doc);
+        let text = body.to_string();
+        assert!(text.contains("fileData"), "{text}");
+        assert!(text.contains("https://example.com/a.pdf"), "{text}");
+        assert!(!text.contains("page 2"), "{text}");
+        assert_sidecar_pair(&report, 1, 1);
+
+        let (body, report) = encode_named(crate::Wire::Responses, "responses", &tool_doc);
+        let text = body.to_string();
+        assert!(text.contains("function_call_output"), "{text}");
+        assert!(text.contains("AAAA"), "{text}");
+        assert!(!text.contains("page 2"), "{text}");
+        assert_sidecar_pair(&report, 1, 1);
+
+        let assistant = crate::IrRequest::new(
+            "m",
+            vec![crate::IrItem::Assistant {
+                parts: vec![
+                    IrPart::Text("see".into()),
+                    cited_pdf(Some(true), Some("page 2")),
+                ],
+                phase: None,
+            }],
+        );
+        let (body, report) = encode_named(crate::Wire::Responses, "responses", &assistant);
+        let text = body.to_string();
+        assert!(!text.contains("AAAA"), "{text}");
+        assert!(!text.contains("page 2"), "{text}");
+        assert_sidecar_pair(&report, 0, 0);
+        assert!(
+            report.events.iter().any(|event| {
+                event.action == LossAction::Drop
+                    && event.path == "part.document"
+                    && event
+                        .detail
+                        .contains("assistant message cannot carry a file")
             }),
             "{report:?}"
         );
