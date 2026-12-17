@@ -102,7 +102,7 @@ jobs:
            github.event.pull_request.user.login != 'github-actions[bot]')
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: >-
           github.event_name != 'pull_request' ||
           (!startsWith(github.head_ref, 'release-please') ||
@@ -111,7 +111,7 @@ jobs:
           languages: actions
           build-mode: none
           queries: security-and-quality
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: >-
           github.event_name != 'pull_request' ||
           (!startsWith(github.head_ref, 'release-please') ||
@@ -179,7 +179,7 @@ jobs:
            github.event.pull_request.user.login != 'github-actions[bot]')
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: >-
           github.event_name != 'pull_request' ||
           (!startsWith(github.head_ref, 'release-please') ||
@@ -189,7 +189,7 @@ jobs:
           build-mode: none
           queries: security-and-quality
           config-file: ./.github/codeql/codeql-config.yml
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: >-
           github.event_name != 'pull_request' ||
           (!startsWith(github.head_ref, 'release-please') ||
