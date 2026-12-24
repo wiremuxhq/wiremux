@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/wiremuxhq/wiremux/compare/v0.12.0...v0.12.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* reject a Gemini alt prefix and a truncated JSON body ([#839](https://github.com/wiremuxhq/wiremux/issues/839)) ([097c4a3](https://github.com/wiremuxhq/wiremux/commit/097c4a3d0dfc77c6902f07acd486cb87125ff41d))
+
 ## [0.12.0](https://github.com/wiremuxhq/wiremux/compare/v0.11.23...v0.12.0) (2026-12-15)
 
 
