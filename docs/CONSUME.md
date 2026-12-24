@@ -597,6 +597,11 @@ developer role. `content_parts` keeps a later breakpoint on that role.
 `file_id` is the Responses input image file id. Chat, Messages,
 Converse, and Gemini have no slot for `file_id`.
 
+On Responses, unmarked system and developer text joins `instructions`
+until an item carries `prompt_cache_breakpoint`. That item stays in
+`input`. Every later system or developer item stays in `input` too,
+and does not gain a breakpoint it did not have.
+
 A tool result can wrap its text or image in more than one cache
 breakpoint. Chat writes the outer mode and records each inner mode
 as a drop. Gemini has no breakpoint field, so every layer is a drop,

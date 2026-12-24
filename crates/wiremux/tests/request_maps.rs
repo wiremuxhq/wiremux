@@ -3504,6 +3504,212 @@ fn responses_system_prompt_cache_breakpoint_round_trips() {
 }
 
 #[test]
+fn responses_breakpoint_closes_instructions() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::System {
+                text: "volatile".into(),
+                prompt_cache_breakpoint: Some("explicit".into()),
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::Text("hello".into())],
+            },
+            IrItem::System {
+                text: "later note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::Developer {
+                text: "later developer".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable",
+        "only the prefix before the breakpoint stays in instructions, got {body}"
+    );
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        !instructions.contains("volatile")
+            && !instructions.contains("later note")
+            && !instructions.contains("later developer"),
+        "a later note must not rewrite the cached prefix, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 4, "got {body}");
+    assert_eq!(input[0]["role"], "system");
+    assert_eq!(
+        input[0].pointer("/content/0/text").and_then(Value::as_str),
+        Some("volatile"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0]
+            .pointer("/content/0/prompt_cache_breakpoint/mode")
+            .and_then(Value::as_str),
+        Some("explicit"),
+        "the breakpoint stays on the item that set it, got {body}"
+    );
+    assert_eq!(input[1]["role"], "user");
+    assert_eq!(
+        input[1].pointer("/content/0/text").and_then(Value::as_str),
+        Some("hello"),
+        "got {body}"
+    );
+    assert_eq!(input[2]["role"], "system");
+    assert_eq!(
+        input[2].pointer("/content/0/text").and_then(Value::as_str),
+        Some("later note"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&input[2]["content"], "prompt_cache_breakpoint"),
+        "a later system item must not gain a breakpoint, got {body}"
+    );
+    assert_eq!(input[3]["role"], "developer");
+    assert_eq!(
+        input[3].pointer("/content/0/text").and_then(Value::as_str),
+        Some("later developer"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&input[3]["content"], "prompt_cache_breakpoint"),
+        "a later developer item must not gain a breakpoint, got {body}"
+    );
+    assert!(
+        !report.events.iter().any(|event| {
+            event.path == "items[3]"
+                && event
+                    .detail
+                    .contains("system message moved out of the turn list")
+        }),
+        "the later system item stays in input, got {report:?}"
+    );
+    assert!(
+        !report.events.iter().any(|event| {
+            event.path == "items[4]" && event.detail.contains("developer to system")
+        }),
+        "the later developer item stays a developer turn, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_developer_breakpoint_closes_instructions() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::Developer {
+                text: "house style".into(),
+                prompt_cache_breakpoint: Some("explicit".into()),
+                content_parts: vec![],
+            },
+            IrItem::System {
+                text: "later note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable",
+        "only the prefix before the developer breakpoint stays in instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 2, "got {body}");
+    assert_eq!(input[0]["role"], "developer");
+    assert_eq!(
+        input[0].pointer("/content/0/text").and_then(Value::as_str),
+        Some("house style"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0]
+            .pointer("/content/0/prompt_cache_breakpoint/mode")
+            .and_then(Value::as_str),
+        Some("explicit"),
+        "the developer breakpoint must stay on that turn, got {body}"
+    );
+    assert_eq!(input[1]["role"], "system");
+    assert_eq!(
+        input[1].pointer("/content/0/text").and_then(Value::as_str),
+        Some("later note"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&input[1]["content"], "prompt_cache_breakpoint"),
+        "a later system item must not gain a breakpoint, got {body}"
+    );
+    assert!(
+        !report.events.iter().any(|event| {
+            event.path == "items[2]"
+                && event
+                    .detail
+                    .contains("system message moved out of the turn list")
+        }),
+        "the later system item stays in input, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_two_unmarked_systems_join_before_user() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::System {
+                text: "first rule".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::System {
+                text: "second rule".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::Text("hello".into())],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "first rule\n\nsecond rule",
+        "unmarked systems before a user must join with a blank line, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 1, "got {body}");
+    assert_eq!(input[0]["role"], "user");
+    assert_eq!(
+        input[0].pointer("/content/0/text").and_then(Value::as_str),
+        Some("hello"),
+        "got {body}"
+    );
+    let input_text = serde_json::to_string(input).expect("input json");
+    assert!(
+        !input_text.contains("first rule") && !input_text.contains("second rule"),
+        "unmarked systems must not be copied into input, got {body}"
+    );
+}
+
+#[test]
 fn responses_developer_prompt_cache_breakpoint_round_trips() {
     let req = br#"{
         "model": "gpt-5",
