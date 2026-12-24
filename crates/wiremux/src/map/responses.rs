@@ -613,15 +613,25 @@ pub(super) fn encode(
     Ok(body)
 }
 
-fn role_text_message(role: &str, text: &str, mode: &str) -> Value {
-    json!({
-        "role": role,
-        "content": [{
-            "type": "input_text",
-            "text": text,
-            "prompt_cache_breakpoint": {"mode": mode}
-        }]
-    })
+fn role_text_message(role: &str, text: &str, mode: Option<&str>) -> Value {
+    if let Some(mode) = mode {
+        json!({
+            "role": role,
+            "content": [{
+                "type": "input_text",
+                "text": text,
+                "prompt_cache_breakpoint": {"mode": mode}
+            }]
+        })
+    } else {
+        json!({
+            "role": role,
+            "content": [{
+                "type": "input_text",
+                "text": text
+            }]
+        })
+    }
 }
 
 fn encode_items(
@@ -631,6 +641,9 @@ fn encode_items(
 ) -> (Option<String>, Value) {
     let mut instructions = Vec::new();
     let mut input = Vec::new();
+    // A breakpoint closes the cached instructions prefix. Later notes stay
+    // in input so one changed line cannot rewrite that prefix.
+    let mut instructions_closed = false;
     for (idx, item) in ir.items.iter().enumerate() {
         match item {
             IrItem::System {
@@ -647,7 +660,10 @@ fn encode_items(
                     .as_deref()
                     .filter(|mode| !mode.is_empty())
                 {
-                    input.push(role_text_message("system", text, mode));
+                    instructions_closed = true;
+                    input.push(role_text_message("system", text, Some(mode)));
+                } else if instructions_closed {
+                    input.push(role_text_message("system", text, None));
                 } else {
                     if !input.is_empty() {
                         report.record(
@@ -687,7 +703,10 @@ fn encode_items(
                     .as_deref()
                     .filter(|mode| !mode.is_empty())
                 {
-                    input.push(role_text_message("developer", text, mode));
+                    instructions_closed = true;
+                    input.push(role_text_message("developer", text, Some(mode)));
+                } else if instructions_closed {
+                    input.push(role_text_message("developer", text, None));
                 } else {
                     report.record(
                         format!("items[{idx}]"),
