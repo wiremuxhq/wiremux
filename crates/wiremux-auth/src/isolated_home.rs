@@ -219,17 +219,10 @@ impl IsolatedHome {
             &serde_json::to_string(secret).expect("keychain json"),
         );
     }
-}
 
-impl Default for IsolatedHome {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for IsolatedHome {
-    fn drop(&mut self) {
-        // SAFETY: still holding HOME_TEST_LOCK.
+    /// Put the saved environment back while the isolation lock is still held.
+    fn restore_saved(&mut self) {
+        // SAFETY: HOME_TEST_LOCK is held by `self` until drop.
         unsafe {
             for (key, prev) in self.saved.drain(..) {
                 match prev {
@@ -241,23 +234,41 @@ impl Drop for IsolatedHome {
     }
 }
 
+impl Default for IsolatedHome {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for IsolatedHome {
+    fn drop(&mut self) {
+        self.restore_saved();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn isolated_home_sets_and_restores_home() {
-        let before = std::env::var_os("HOME");
-        {
-            let home = IsolatedHome::new();
-            assert_eq!(
-                std::env::var_os("HOME").as_deref(),
-                Some(home.path().as_os_str())
-            );
-            assert!(crate::keychain_guard::keychain_disabled());
-        }
-        assert_eq!(std::env::var_os("HOME"), before);
-        // Other tests may still hold a disable; this test's guard dropped.
+        let mut home = IsolatedHome::new();
+        let previous = home
+            .saved
+            .iter()
+            .find(|(key, _)| key == "HOME")
+            .and_then(|(_, value)| value.clone());
+        let isolated = home.path().as_os_str().to_os_string();
+        assert_eq!(
+            std::env::var_os("HOME").as_deref(),
+            Some(isolated.as_os_str())
+        );
+        assert!(crate::keychain_guard::keychain_disabled());
+        // Restore before the guard drops. Sampling HOME before `new`
+        // races with another test that holds the same lock, and reading
+        // it after drop races with the next test.
+        home.restore_saved();
+        assert_eq!(std::env::var_os("HOME"), previous);
     }
 
     #[test]

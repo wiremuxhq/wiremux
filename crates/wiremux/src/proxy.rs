@@ -296,7 +296,13 @@ fn same_wire_success_is_json(content_type: &str, body: &[u8]) -> bool {
         return false;
     }
     let trimmed = body.trim_ascii_start();
-    trimmed.starts_with(b"{") || trimmed.starts_with(b"[")
+    if !(trimmed.starts_with(b"{") || trimmed.starts_with(b"[")) {
+        return false;
+    }
+    match serde_json::from_slice::<serde_json::Value>(trimmed) {
+        Ok(value) => value.is_object() || value.is_array(),
+        Err(_) => false,
+    }
 }
 
 /// Why a same-wire 2xx was refused, or `None` when it can be passed through.
@@ -1796,7 +1802,7 @@ fn record_unused_query(loss: &mut LossReport, from: Wire, query: &str) {
         }
         // Gemini uses this one parameter to select a stream. The rest of
         // the query is not copied onto the profile URL.
-        if from == Wire::Gemini && (part == "alt=sse" || part.starts_with("alt=sse")) {
+        if from == Wire::Gemini && part == "alt=sse" {
             continue;
         }
         let name = part.split('=').next().unwrap_or(part);
@@ -1809,9 +1815,7 @@ fn dest_stream_from_request(from: Wire, path: &str, query: &str) -> bool {
         Wire::Converse => path.ends_with("/converse-stream"),
         Wire::Gemini => {
             path.ends_with(":streamGenerateContent")
-                || query
-                    .split('&')
-                    .any(|part| part == "alt=sse" || part.starts_with("alt=sse"))
+                || query.split('&').any(|part| part == "alt=sse")
         }
         Wire::Messages => path.ends_with(":streamRawPredict"),
         _ => false,
@@ -2795,6 +2799,11 @@ anthropic-beta = "context-1m-2025-08-07"
             same_wire_success_rejection("application/json", b"{\"totalTokens\":3}"),
             None
         );
+        assert!(!same_wire_success_is_json("application/json", b"{hello"));
+        assert_eq!(
+            same_wire_success_rejection("application/json", b"{hello"),
+            Some("upstream success body is not a JSON object or array\n")
+        );
     }
 
     #[test]
@@ -3181,6 +3190,20 @@ anthropic-beta = "context-1m-2025-08-07"
             "/v1beta/models/gemini-2.5-flash:generateContent",
             ""
         ));
+        assert!(!super::dest_stream_from_request(
+            wiremux_auth::Wire::Gemini,
+            "/v1beta/models/gemini-2.5-flash:generateContent",
+            "alt=sseNOT"
+        ));
+        let mut prefix = crate::LossReport::default();
+        super::record_unused_query(&mut prefix, wiremux_auth::Wire::Gemini, "alt=sseNOT");
+        assert!(
+            prefix
+                .events
+                .iter()
+                .any(|event| event.path == "query.alt" && event.action == crate::LossAction::Drop),
+            "alt=sseNOT is not the stream switch, got {prefix:?}"
+        );
         let mut loss = crate::LossReport::default();
         super::record_unused_query(&mut loss, wiremux_auth::Wire::Gemini, "alt=sse");
         assert!(loss.events.is_empty(), "alt=sse is used, got {loss:?}");
