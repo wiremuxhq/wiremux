@@ -16981,6 +16981,80 @@ aws_region = "us-east-1"
 }
 
 #[test]
+fn converse_function_call_thought_signature_is_a_drop() {
+    let ir = IrRequest::new(
+        "probe-model",
+        vec![
+            IrItem::FunctionCall {
+                call_id: "call_1".into(),
+                name: "lookup".into(),
+                arguments: r#"{"q":"x"}"#.into(),
+                thought_signature: Some("sig-abc".into()),
+            },
+            IrItem::User {
+                parts: vec![IrPart::Text("next".into())],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Converse, &ir, &converse_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let tool_use = body
+        .pointer("/messages/0/content/0/toolUse")
+        .expect("toolUse");
+    let mut keys: Vec<&str> = tool_use
+        .as_object()
+        .expect("toolUse object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["input", "name", "toolUseId"],
+        "toolUse must keep only the call fields, got {body}"
+    );
+    assert_eq!(tool_use["toolUseId"], "call_1");
+    assert_eq!(tool_use["name"], "lookup");
+    assert_eq!(tool_use["input"], serde_json::json!({"q": "x"}));
+    assert!(
+        !body.to_string().contains("sig-abc"),
+        "the signature must not be written on toolUse, got {body}"
+    );
+    assert!(
+        report.events.iter().any(|event| {
+            event.path == "items[0]"
+                && event.action == LossAction::Drop
+                && event.detail == "thoughtSignature has no Converse slot"
+        }),
+        "a set thought_signature must be a drop on that item, got {report:?}"
+    );
+
+    let unsigned = IrRequest::new(
+        "probe-model",
+        vec![
+            IrItem::FunctionCall {
+                call_id: "call_1".into(),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            },
+            IrItem::User {
+                parts: vec![IrPart::Text("next".into())],
+            },
+        ],
+    );
+    let (_, unsigned_report) =
+        encode(Wire::Converse, &unsigned, &converse_profile()).expect("encode unsigned");
+    assert!(
+        !unsigned_report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("thoughtSignature")),
+        "an unset signature records no line, got {unsigned_report:?}"
+    );
+}
+
+#[test]
 fn converse_encode_does_not_invent_empty_function_call_args() {
     let ir = IrRequest::new(
         "amazon.nova-lite-v1:0",
