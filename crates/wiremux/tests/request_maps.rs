@@ -3709,6 +3709,255 @@ fn responses_developer_breakpoint_closes_instructions() {
 }
 
 #[test]
+fn responses_content_parts_breakpoint_closes_instructions() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::System {
+                text: "left".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![
+                    IrPart::Text("left".into()),
+                    IrPart::PromptCacheBreakpoint {
+                        mode: "explicit".into(),
+                        inner: Box::new(IrPart::Text("right".into())),
+                    },
+                ],
+            },
+            IrItem::System {
+                text: "later".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable",
+        "only the prefix before the part breakpoint stays in instructions, got {body}"
+    );
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        !instructions.contains("later"),
+        "a later note must not join instructions after a part breakpoint, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 2, "got {body}");
+    assert_eq!(input[0]["role"], "system");
+    assert_eq!(
+        input[0].pointer("/content/0/text").and_then(Value::as_str),
+        Some("left"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&input[0]["content"][0], "prompt_cache_breakpoint"),
+        "the plain part must not gain a breakpoint, got {body}"
+    );
+    assert_eq!(
+        input[0].pointer("/content/1/text").and_then(Value::as_str),
+        Some("right"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0]
+            .pointer("/content/1/prompt_cache_breakpoint/mode")
+            .and_then(Value::as_str),
+        Some("explicit"),
+        "the explicit mode stays on the breakpoint part, got {body}"
+    );
+    assert_eq!(input[1]["role"], "system");
+    assert_eq!(
+        input[1].pointer("/content/0/text").and_then(Value::as_str),
+        Some("later"),
+        "later must be an input system turn, got {body}"
+    );
+    assert!(
+        !json_has_key(&input[1]["content"], "prompt_cache_breakpoint"),
+        "a later system item must not gain a breakpoint, got {body}"
+    );
+}
+
+#[test]
+fn responses_developer_content_parts_breakpoint_closes_instructions() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::Developer {
+                text: "left".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![
+                    IrPart::Text("left".into()),
+                    IrPart::PromptCacheBreakpoint {
+                        mode: "explicit".into(),
+                        inner: Box::new(IrPart::Text("right".into())),
+                    },
+                ],
+            },
+            IrItem::System {
+                text: "later".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable",
+        "only the prefix before the developer part breakpoint stays in instructions, got {body}"
+    );
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        !instructions.contains("later"),
+        "a later note must not join instructions after a developer part breakpoint, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 2, "got {body}");
+    assert_eq!(input[0]["role"], "developer");
+    assert_eq!(
+        input[0].pointer("/content/0/text").and_then(Value::as_str),
+        Some("left"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0].pointer("/content/1/text").and_then(Value::as_str),
+        Some("right"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0]
+            .pointer("/content/1/prompt_cache_breakpoint/mode")
+            .and_then(Value::as_str),
+        Some("explicit"),
+        "the explicit mode stays on the breakpoint part, got {body}"
+    );
+    assert_eq!(input[1]["role"], "system");
+    assert_eq!(
+        input[1].pointer("/content/0/text").and_then(Value::as_str),
+        Some("later"),
+        "later must be an input system turn, got {body}"
+    );
+    assert!(
+        !json_has_key(&input[1]["content"], "prompt_cache_breakpoint"),
+        "a later system item must not gain a breakpoint, got {body}"
+    );
+}
+
+#[test]
+fn responses_developer_content_parts_do_not_close_instructions() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::Developer {
+                text: "from-parts".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![IrPart::Text("from-parts".into())],
+            },
+            IrItem::System {
+                text: "later note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.contains("later note"),
+        "a developer parts item must not close instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    let developer = input
+        .iter()
+        .find(|item| item["role"] == "developer")
+        .expect("developer role stays in input");
+    assert_eq!(
+        developer.pointer("/content/0/text").and_then(Value::as_str),
+        Some("from-parts"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&developer["content"], "prompt_cache_breakpoint"),
+        "a developer parts item must not gain a breakpoint, got {body}"
+    );
+}
+
+#[test]
+fn responses_empty_breakpoint_does_not_close_instructions() {
+    let system_ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: Some(String::new()),
+                content_parts: vec![],
+            },
+            IrItem::System {
+                text: "later".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::Text("hello".into())],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &system_ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.contains("later"),
+        "an empty system mode must not close instructions, got {body}"
+    );
+    assert!(
+        !json_has_key(&body, "prompt_cache_breakpoint"),
+        "an empty system mode must not be encoded, got {body}"
+    );
+
+    let developer_ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::Developer {
+                text: "house style".into(),
+                prompt_cache_breakpoint: Some(String::new()),
+                content_parts: vec![],
+            },
+            IrItem::System {
+                text: "later".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::Text("hello".into())],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &developer_ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.contains("later"),
+        "an empty developer mode must not close instructions, got {body}"
+    );
+    assert!(
+        !json_has_key(&body, "prompt_cache_breakpoint"),
+        "an empty developer mode must not be encoded, got {body}"
+    );
+}
+
+#[test]
 fn responses_two_unmarked_systems_join_before_user() {
     let ir = IrRequest::new(
         "gpt-5",
