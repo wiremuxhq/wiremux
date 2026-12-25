@@ -4,7 +4,7 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
 
-check: ## fmt, clippy, test, deny, public surfaces, trigger lock
+check: ## fmt, clippy, test, deny, semver, public surfaces, trigger lock
 	cargo fmt --check
 	RUSTFLAGS="-D warnings" cargo clippy --locked --workspace --all-targets -- -D warnings
 	RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --workspace
@@ -19,6 +19,8 @@ check: ## fmt, clippy, test, deny, public surfaces, trigger lock
 	cargo deny check
 	python3 scripts/test_workflow_triggers.py
 	python3 scripts/test_semver_baseline.py
+	bash scripts/check-semver.sh
+	python3 scripts/test_semver_lints.py
 	python3 scripts/test_package_release_binary.py
 	python3 scripts/test_render_release_extras.py
 	python3 scripts/test_upload_release_binaries.py
