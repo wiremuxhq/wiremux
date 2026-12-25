@@ -751,13 +751,22 @@ fn encode_items(
                     instructions.push(text.clone());
                 }
             }
-            IrItem::User { parts } => input.push(json!({
-                "role": "user",
-                "content": encode_parts(parts, true, report),
-            })),
+            IrItem::User { parts } => {
+                let content = encode_parts(parts, true, report);
+                if encoded_breakpoint_closes_instructions(&content) {
+                    instructions_closed = true;
+                }
+                input.push(json!({
+                    "role": "user",
+                    "content": content,
+                }));
+            }
             IrItem::Assistant { parts, phase } => {
                 let rest = peel_signed_thinking(parts, &mut input, report);
                 let content = encode_parts(&rest, false, report);
+                if encoded_breakpoint_closes_instructions(&content) {
+                    instructions_closed = true;
+                }
                 let has_content = content.as_array().is_some_and(|items| !items.is_empty());
                 if has_content || (rest.is_empty() && !parts.iter().any(is_signed_thinking)) {
                     let mut message = json!({
@@ -818,7 +827,13 @@ fn encode_items(
                 output,
                 parts,
                 is_error: _,
-            } => input.push(encode_function_output(call_id, output, parts, idx, report)),
+            } => {
+                let encoded = encode_function_output(call_id, output, parts, idx, report);
+                if encoded_breakpoint_closes_instructions(&encoded) {
+                    instructions_closed = true;
+                }
+                input.push(encoded);
+            }
             IrItem::Reasoning {
                 encrypted,
                 summary,
