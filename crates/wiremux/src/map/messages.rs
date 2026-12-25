@@ -1574,9 +1574,9 @@ fn apply_preferred_cache_breakpoints(body: &mut Value, ttl: Option<&str>) {
         tag_first_user_text(body, ttl);
         return;
     }
-    if !tag_last_system(body, ttl) {
-        tag_first_system(body, ttl);
-    }
+    // No ttl ("5m", "short", or absent). The first system block is the
+    // stable prefix. A later block can change every turn.
+    tag_first_system(body, ttl);
     tag_first_user_text(body, ttl);
 }
 
@@ -1637,22 +1637,13 @@ fn tag_last_tool(body: &mut Value, ttl: Option<&str>) {
 }
 
 fn tag_first_system(body: &mut Value, ttl: Option<&str>) -> bool {
-    tag_system_slot(body, ttl, true)
+    tag_system_slot(body, ttl)
 }
 
-fn tag_last_system(body: &mut Value, ttl: Option<&str>) -> bool {
-    tag_system_slot(body, ttl, false)
-}
-
-fn tag_system_slot(body: &mut Value, ttl: Option<&str>, first: bool) -> bool {
+fn tag_system_slot(body: &mut Value, ttl: Option<&str>) -> bool {
     match body.get_mut("system") {
         Some(Value::Array(blocks)) => {
-            let slot = if first {
-                blocks.first_mut()
-            } else {
-                blocks.last_mut()
-            };
-            if let Some(block) = slot {
+            if let Some(block) = blocks.first_mut() {
                 block["cache_control"] = ephemeral_cache_control(ttl);
                 return true;
             }
