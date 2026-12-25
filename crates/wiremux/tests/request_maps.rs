@@ -3605,6 +3605,46 @@ fn responses_breakpoint_closes_instructions() {
 }
 
 #[test]
+fn responses_content_parts_do_not_close_instructions() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::System {
+                text: "from-parts".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![IrPart::Text("from-parts".into())],
+            },
+            IrItem::System {
+                text: "later note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.contains("later note"),
+        "a parts item must not close instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    let parts = input
+        .iter()
+        .find(|item| item["role"] == "system")
+        .expect("parts item stays in input");
+    assert_eq!(
+        parts.pointer("/content/0/text").and_then(Value::as_str),
+        Some("from-parts"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&parts["content"], "prompt_cache_breakpoint"),
+        "a parts item must not gain a breakpoint, got {body}"
+    );
+}
+
+#[test]
 fn responses_developer_breakpoint_closes_instructions() {
     let ir = IrRequest::new(
         "gpt-5",
