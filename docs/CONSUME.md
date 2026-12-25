@@ -598,11 +598,12 @@ developer role. `content_parts` keeps a later breakpoint on that role.
 Converse, and Gemini have no slot for `file_id`.
 
 On Responses, unmarked system and developer text joins `instructions`
-until an item or one of its content parts carries a non-empty
-`prompt_cache_breakpoint` mode. That item stays in `input`. Every
-later system or developer item stays in `input` too, and does not
-gain a breakpoint it did not have. A parts item with no breakpoint,
-and an empty mode, do not close `instructions`.
+until an item carries a non-empty `prompt_cache_breakpoint` mode, or
+encoded content still has that object with a non-empty mode. A mode
+dropped with its part does not close the prefix. That item stays in
+`input`. Every later system or developer item stays in `input` too,
+and does not gain a breakpoint it did not have. A parts item with no
+breakpoint, and an empty mode, do not close `instructions`.
 
 A tool result can wrap its text or image in more than one cache
 breakpoint. Chat writes the outer mode and records each inner mode

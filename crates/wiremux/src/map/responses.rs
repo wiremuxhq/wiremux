@@ -634,14 +634,22 @@ fn role_text_message(role: &str, text: &str, mode: Option<&str>) -> Value {
     }
 }
 
-/// A non-empty mode on any part closes the instructions prefix.
-/// An empty mode does not. The parts themselves stay in `input`.
-fn content_parts_close_instructions(parts: &[IrPart]) -> bool {
-    parts.iter().any(|part| {
-        super::peel_prompt_cache_all(part)
-            .1
-            .is_some_and(|mode| !mode.is_empty())
-    })
+/// A non-empty mode still present after encode closes the prefix.
+/// A mode dropped with its part, and an empty mode, do not.
+fn encoded_breakpoint_closes_instructions(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(encoded_breakpoint_closes_instructions),
+        Value::Object(map) => {
+            let kept = map
+                .get("prompt_cache_breakpoint")
+                .and_then(Value::as_object)
+                .and_then(|breakpoint| breakpoint.get("mode"))
+                .and_then(Value::as_str)
+                .is_some_and(|mode| !mode.is_empty());
+            kept || map.values().any(encoded_breakpoint_closes_instructions)
+        }
+        _ => false,
+    }
 }
 
 fn encode_items(
@@ -651,9 +659,10 @@ fn encode_items(
 ) -> (Option<String>, Value) {
     let mut instructions = Vec::new();
     let mut input = Vec::new();
-    // A breakpoint closes the cached instructions prefix. A non-empty mode
-    // on a content part does too. Later notes stay in input so one changed
-    // line cannot rewrite that prefix.
+    // A breakpoint closes the cached instructions prefix. So does a
+    // non-empty mode that encode still writes. A mode dropped with its
+    // part does not. Later notes stay in input so one changed line
+    // cannot rewrite that prefix.
     let mut instructions_closed = false;
     for (idx, item) in ir.items.iter().enumerate() {
         match item {
@@ -663,12 +672,13 @@ fn encode_items(
                 content_parts,
             } => {
                 if !content_parts.is_empty() {
-                    if content_parts_close_instructions(content_parts) {
+                    let content = encode_parts(content_parts, true, report);
+                    if encoded_breakpoint_closes_instructions(&content) {
                         instructions_closed = true;
                     }
                     input.push(json!({
                         "role": "system",
-                        "content": encode_parts(content_parts, true, report),
+                        "content": content,
                     }));
                 } else if let Some(mode) = prompt_cache_breakpoint
                     .as_deref()
@@ -709,12 +719,13 @@ fn encode_items(
                 content_parts,
             } => {
                 if !content_parts.is_empty() {
-                    if content_parts_close_instructions(content_parts) {
+                    let content = encode_parts(content_parts, true, report);
+                    if encoded_breakpoint_closes_instructions(&content) {
                         instructions_closed = true;
                     }
                     input.push(json!({
                         "role": "developer",
-                        "content": encode_parts(content_parts, true, report),
+                        "content": content,
                     }));
                 } else if let Some(mode) = prompt_cache_breakpoint
                     .as_deref()

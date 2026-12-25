@@ -3855,6 +3855,94 @@ fn responses_developer_content_parts_breakpoint_closes_instructions() {
 }
 
 #[test]
+fn responses_content_parts_thinking_breakpoint_does_not_close_instructions() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::System {
+                text: "left".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![
+                    IrPart::Text("left".into()),
+                    IrPart::PromptCacheBreakpoint {
+                        mode: "explicit".into(),
+                        inner: Box::new(IrPart::Thinking {
+                            text: "secret".into(),
+                            signature: None,
+                        }),
+                    },
+                ],
+            },
+            IrItem::System {
+                text: "later".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.contains("later"),
+        "a breakpoint dropped with thinking must not close instructions, got {body}"
+    );
+    let body_text = body.to_string();
+    assert!(
+        !body_text.contains("prompt_cache_breakpoint"),
+        "a dropped thinking breakpoint must not be encoded, got {body}"
+    );
+    assert!(
+        !body_text.contains("secret"),
+        "thinking text must not be encoded, got {body}"
+    );
+}
+
+#[test]
+fn responses_developer_content_parts_thinking_breakpoint_does_not_close_instructions() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::Developer {
+                text: "left".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![
+                    IrPart::Text("left".into()),
+                    IrPart::PromptCacheBreakpoint {
+                        mode: "explicit".into(),
+                        inner: Box::new(IrPart::Thinking {
+                            text: "secret".into(),
+                            signature: None,
+                        }),
+                    },
+                ],
+            },
+            IrItem::System {
+                text: "later".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.contains("later"),
+        "a developer breakpoint dropped with thinking must not close instructions, got {body}"
+    );
+    let body_text = body.to_string();
+    assert!(
+        !body_text.contains("prompt_cache_breakpoint"),
+        "a dropped thinking breakpoint must not be encoded, got {body}"
+    );
+    assert!(
+        !body_text.contains("secret"),
+        "thinking text must not be encoded, got {body}"
+    );
+}
+
+#[test]
 fn responses_developer_content_parts_do_not_close_instructions() {
     let ir = IrRequest::new(
         "gpt-5",
