@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.2](https://github.com/wiremuxhq/wiremux/compare/v0.12.1...v0.12.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* close Responses instructions at a cache breakpoint ([#843](https://github.com/wiremuxhq/wiremux/issues/843)) ([eac32a3](https://github.com/wiremuxhq/wiremux/commit/eac32a360d35fb6deb042951dbd5b2c3b50fd038)), refs [#841](https://github.com/wiremuxhq/wiremux/issues/841)
+* close Responses instructions only when a breakpoint is encoded ([#846](https://github.com/wiremuxhq/wiremux/issues/846)) ([30665d7](https://github.com/wiremuxhq/wiremux/commit/30665d70e864f6bfa0b166ab91e8a8aaf24de8e7))
+
 ## [0.12.1](https://github.com/wiremuxhq/wiremux/compare/v0.12.0...v0.12.1) (2026-12-24)
 
 
