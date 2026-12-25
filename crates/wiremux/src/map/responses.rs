@@ -953,8 +953,8 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
     let visible: Vec<&IrPart> = parts
         .iter()
         .filter(|part| {
-            let (part, _) = super::peel_prompt_cache_all(part);
-            match part {
+            let (inner, _) = super::peel_prompt_cache_all(part);
+            let keep = match inner {
                 IrPart::ImageUrl { url, file_id, .. }
                     if url.trim().is_empty()
                         && file_id.as_deref().unwrap_or("").trim().is_empty() =>
@@ -986,18 +986,18 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                     false
                 }
                 IrPart::Raw { raw, .. } => {
-                    if let Some(IrPart::Audio { data, .. }) = super::plain_media_part(part)
+                    if let Some(IrPart::Audio { data, .. }) = super::plain_media_part(inner)
                         && data.trim().is_empty()
                     {
                         report.record("part.audio", LossAction::Drop, "audio data is empty");
                         false
                     } else if let Some(IrPart::ImageBase64 { data, .. }) =
-                        super::plain_media_part(part)
+                        super::plain_media_part(inner)
                         && data.trim().is_empty()
                     {
                         report.record("part.image", LossAction::Drop, "image data is empty");
                         false
-                    } else if super::plain_media_part(part).is_some() {
+                    } else if super::plain_media_part(inner).is_some() {
                         report.record("part.media_hint", LossAction::Drop, "no slot");
                         true
                     } else if let Some(detail) = responses_blocked_media_detail(raw) {
@@ -1015,7 +1015,12 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                     }
                 }
                 _ => true,
+            };
+            // The payload decides the drop. Modes stay on the original part.
+            if !keep {
+                super::drop_prompt_cache_modes(part, report);
             }
+            keep
         })
         .collect();
     if visible.len() == 1

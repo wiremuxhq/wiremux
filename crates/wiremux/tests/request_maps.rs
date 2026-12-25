@@ -3880,7 +3880,7 @@ fn responses_content_parts_thinking_breakpoint_does_not_close_instructions() {
             },
         ],
     );
-    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
     let instructions = body["instructions"].as_str().unwrap_or("");
     assert!(
@@ -3895,6 +3895,20 @@ fn responses_content_parts_thinking_breakpoint_does_not_close_instructions() {
     assert!(
         !body_text.contains("secret"),
         "thinking text must not be encoded, got {body}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("prompt cache breakpoint has no slot")),
+        "a breakpoint dropped with thinking must be recorded, got {report:?}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("thinking has no Responses slot")),
+        "thinking must still be recorded, got {report:?}"
     );
 }
 
@@ -3924,7 +3938,7 @@ fn responses_developer_content_parts_thinking_breakpoint_does_not_close_instruct
             },
         ],
     );
-    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
     let instructions = body["instructions"].as_str().unwrap_or("");
     assert!(
@@ -3939,6 +3953,75 @@ fn responses_developer_content_parts_thinking_breakpoint_does_not_close_instruct
     assert!(
         !body_text.contains("secret"),
         "thinking text must not be encoded, got {body}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("prompt cache breakpoint has no slot")),
+        "a developer breakpoint dropped with thinking must be recorded, got {report:?}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("thinking has no Responses slot")),
+        "thinking must still be recorded, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_content_parts_empty_image_breakpoint_does_not_close_instructions() {
+    let ir = IrRequest::new(
+        "gpt-5",
+        vec![
+            IrItem::System {
+                text: "left".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![
+                    IrPart::Text("left".into()),
+                    IrPart::PromptCacheBreakpoint {
+                        mode: "explicit".into(),
+                        inner: Box::new(IrPart::ImageUrl {
+                            url: "".into(),
+                            detail: None,
+                            bucket_owner: None,
+                            file_id: None,
+                        }),
+                    },
+                ],
+            },
+            IrItem::System {
+                text: "later".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.contains("later"),
+        "a breakpoint dropped with an empty image must not close instructions, got {body}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("image url is empty")),
+        "an empty image url must be recorded, got {report:?}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("prompt cache breakpoint has no slot")),
+        "a breakpoint around an empty image must be recorded, got {report:?}"
+    );
+    assert!(
+        !body.to_string().contains("prompt_cache_breakpoint"),
+        "a dropped image breakpoint must not be encoded, got {body}"
     );
 }
 
