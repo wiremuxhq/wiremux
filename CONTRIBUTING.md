@@ -26,9 +26,9 @@ make check
 ```
 
 `make check` needs rustc 1.95 (see `rust-toolchain.toml`), rustfmt,
-clippy, `cargo-deny`, actionlint 1.7.12, zizmor 1.16.0, Python 3
-(the standard library only), and bash. The recipe calls
-`bash scripts/...`.
+clippy, `cargo-deny`, `cargo-semver-checks` 0.51.0, actionlint 1.7.12,
+zizmor 1.16.0, Python 3 (the standard library only), and bash. The
+recipe calls `bash scripts/...`.
 
 Every commit needs a Developer Certificate of Origin trailer:
 
