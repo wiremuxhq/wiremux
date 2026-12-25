@@ -19,7 +19,9 @@ call. `decode_stream_events` starts that sequence at 0, so the chunk's
 index is 0. Pass the count to `decode_stream_events_seq`, or use
 `StreamDecoder`, which also keeps a chunk that repeats the open call
 id on that call. A `thoughtSignature` on the chunk is
-`ToolCallSignature` for that index.
+`ToolCallSignature` for that index. Converse encode of a function
+call with `thought_signature` records a drop and does not write the
+signature on `toolUse`.
 
 ```rust
 let opts = wiremux_auth::LoadOptions::default();

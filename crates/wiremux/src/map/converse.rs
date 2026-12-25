@@ -910,8 +910,15 @@ fn encode_items(
                 call_id,
                 name,
                 arguments,
-                ..
+                thought_signature,
             } => {
+                if thought_signature.is_some() {
+                    report.record(
+                        format!("items[{idx}]"),
+                        LossAction::Drop,
+                        "thoughtSignature has no Converse slot",
+                    );
+                }
                 let call_id = require_encoded_tool_use_id(call_id, idx)?;
                 let input = converse_tool_input(arguments, report);
                 let block = json!({
