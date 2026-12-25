@@ -3605,6 +3605,640 @@ fn responses_breakpoint_closes_instructions() {
 }
 
 #[test]
+fn responses_user_breakpoint_closes_instructions() {
+    let ir = IrRequest::new(
+        "grok-4",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::PromptCacheBreakpoint {
+                    mode: "explicit".into(),
+                    inner: Box::new(IrPart::Text("question".into())),
+                }],
+            },
+            IrItem::System {
+                text: "later-note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable",
+        "only the prefix before the user breakpoint stays in instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 2, "got {body}");
+    assert_eq!(input[0]["role"], "user");
+    assert_eq!(
+        input[0].pointer("/content/0/text").and_then(Value::as_str),
+        Some("question"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0]
+            .pointer("/content/0/prompt_cache_breakpoint/mode")
+            .and_then(Value::as_str),
+        Some("explicit"),
+        "the breakpoint stays on the user part, got {body}"
+    );
+    assert_eq!(input[1]["role"], "system");
+    assert_eq!(
+        input[1].pointer("/content/0/text").and_then(Value::as_str),
+        Some("later-note"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&input[1]["content"], "prompt_cache_breakpoint"),
+        "a later system item must not gain a breakpoint, got {body}"
+    );
+    assert!(
+        !report.events.iter().any(|event| event
+            .detail
+            .contains("system message moved out of the turn list")),
+        "the later system item stays in input, got {report:?}"
+    );
+    assert!(
+        !report.events.iter().any(|event| {
+            event.detail.contains("stable")
+                || event.detail.contains("question")
+                || event.detail.contains("later-note")
+        }),
+        "loss details must not contain the prompt text, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_user_breakpoint_stays_closed_for_a_later_note() {
+    let ir = IrRequest::new(
+        "grok-4",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::PromptCacheBreakpoint {
+                    mode: "explicit".into(),
+                    inner: Box::new(IrPart::Text("question".into())),
+                }],
+            },
+            IrItem::User {
+                parts: vec![IrPart::Text("next".into())],
+            },
+            IrItem::System {
+                text: "later-note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable",
+        "a later plain user must not reopen instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 3, "got {body}");
+    assert_eq!(input[0]["role"], "user");
+    assert_eq!(
+        input[0].pointer("/content/0/text").and_then(Value::as_str),
+        Some("question"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0]
+            .pointer("/content/0/prompt_cache_breakpoint/mode")
+            .and_then(Value::as_str),
+        Some("explicit"),
+        "got {body}"
+    );
+    assert_eq!(input[1]["role"], "user");
+    assert_eq!(
+        input[1].pointer("/content/0/text").and_then(Value::as_str),
+        Some("next"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&input[1]["content"], "prompt_cache_breakpoint"),
+        "a plain user must not gain a breakpoint, got {body}"
+    );
+    assert_eq!(input[2]["role"], "system");
+    assert_eq!(
+        input[2].pointer("/content/0/text").and_then(Value::as_str),
+        Some("later-note"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&input[2]["content"], "prompt_cache_breakpoint"),
+        "a later system item must not gain a breakpoint, got {body}"
+    );
+    assert!(
+        !report.events.iter().any(|event| {
+            event.path == "items[3]"
+                && event
+                    .detail
+                    .contains("system message moved out of the turn list")
+        }),
+        "the later system item stays in input, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_assistant_breakpoint_closes_instructions() {
+    let ir = IrRequest::new(
+        "grok-4",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::Assistant {
+                phase: None,
+                parts: vec![IrPart::PromptCacheBreakpoint {
+                    mode: "explicit".into(),
+                    inner: Box::new(IrPart::Text("answer".into())),
+                }],
+            },
+            IrItem::System {
+                text: "later-note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable",
+        "only the prefix before the assistant breakpoint stays in instructions, got {body}"
+    );
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        !instructions.contains("answer") && !instructions.contains("later-note"),
+        "a later note must not rewrite the cached prefix, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 2, "got {body}");
+    assert_eq!(input[0]["type"], "message");
+    assert_eq!(input[0]["role"], "assistant");
+    assert!(
+        input[0].get("phase").is_none(),
+        "an unset phase must stay absent, got {body}"
+    );
+    assert_eq!(
+        input[0].pointer("/content/0/type").and_then(Value::as_str),
+        Some("output_text"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0].pointer("/content/0/text").and_then(Value::as_str),
+        Some("answer"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0]
+            .pointer("/content/0/prompt_cache_breakpoint/mode")
+            .and_then(Value::as_str),
+        Some("explicit"),
+        "the breakpoint stays on the assistant part, got {body}"
+    );
+    assert_eq!(input[1]["role"], "system");
+    assert_eq!(
+        input[1].pointer("/content/0/text").and_then(Value::as_str),
+        Some("later-note"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&input[1]["content"], "prompt_cache_breakpoint"),
+        "a later system item must not gain a breakpoint, got {body}"
+    );
+    assert!(
+        !report.events.iter().any(|event| event
+            .detail
+            .contains("system message moved out of the turn list")),
+        "the later system item stays in input, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_function_output_breakpoint_closes_instructions() {
+    let ir = IrRequest::new(
+        "grok-4",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::FunctionOutput {
+                call_id: "call-1".into(),
+                output: String::new(),
+                is_error: false,
+                parts: vec![IrPart::PromptCacheBreakpoint {
+                    mode: "explicit".into(),
+                    inner: Box::new(IrPart::Text("tool-text".into())),
+                }],
+            },
+            IrItem::System {
+                text: "later-note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable",
+        "only the prefix before the tool breakpoint stays in instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 2, "got {body}");
+    assert_eq!(input[0]["type"], "function_call_output");
+    assert_eq!(input[0]["call_id"], "call-1");
+    assert_eq!(
+        input[0].pointer("/output/0/type").and_then(Value::as_str),
+        Some("input_text"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0].pointer("/output/0/text").and_then(Value::as_str),
+        Some("tool-text"),
+        "got {body}"
+    );
+    assert_eq!(
+        input[0]
+            .pointer("/output/0/prompt_cache_breakpoint/mode")
+            .and_then(Value::as_str),
+        Some("explicit"),
+        "the breakpoint stays on the tool output, got {body}"
+    );
+    assert_eq!(input[1]["role"], "system");
+    assert_eq!(
+        input[1].pointer("/content/0/text").and_then(Value::as_str),
+        Some("later-note"),
+        "got {body}"
+    );
+    assert!(
+        !json_has_key(&input[1]["content"], "prompt_cache_breakpoint"),
+        "a later system item must not gain a breakpoint, got {body}"
+    );
+    assert!(
+        !report.events.iter().any(|event| event
+            .detail
+            .contains("system message moved out of the turn list")),
+        "the later system item stays in input, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_user_thinking_breakpoint_does_not_close_instructions() {
+    let ir = IrRequest::new(
+        "grok-4",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::PromptCacheBreakpoint {
+                    mode: "explicit".into(),
+                    inner: Box::new(IrPart::Thinking {
+                        text: "secret".into(),
+                        signature: None,
+                    }),
+                }],
+            },
+            IrItem::System {
+                text: "later-note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable\n\nlater-note",
+        "a breakpoint dropped with thinking must not close instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 1, "got {body}");
+    assert_eq!(input[0]["role"], "user");
+    assert!(
+        input[0]["content"]
+            .as_array()
+            .is_some_and(|items| items.is_empty()),
+        "a dropped thinking part must leave user content empty, got {body}"
+    );
+    let body_text = body.to_string();
+    assert!(
+        !body_text.contains("secret"),
+        "thinking text must not be encoded, got {body}"
+    );
+    assert!(
+        !body_text.contains("prompt_cache_breakpoint"),
+        "a dropped thinking breakpoint must not be encoded, got {body}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("prompt cache breakpoint has no slot")),
+        "a breakpoint dropped with thinking must be recorded, got {report:?}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("thinking has no Responses slot")),
+        "thinking must still be recorded, got {report:?}"
+    );
+    assert!(
+        report.events.iter().any(|event| {
+            event.path == "items[2]"
+                && event
+                    .detail
+                    .contains("system message moved out of the turn list")
+        }),
+        "the later system item still moves because the prefix stayed open, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_user_empty_image_breakpoint_does_not_close_instructions() {
+    let ir = IrRequest::new(
+        "grok-4",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::PromptCacheBreakpoint {
+                    mode: "explicit".into(),
+                    inner: Box::new(IrPart::ImageUrl {
+                        url: "".into(),
+                        detail: None,
+                        bucket_owner: None,
+                        file_id: None,
+                    }),
+                }],
+            },
+            IrItem::System {
+                text: "later-note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable\n\nlater-note",
+        "a breakpoint dropped with an empty image must not close instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 1, "got {body}");
+    assert_eq!(input[0]["role"], "user");
+    assert!(
+        input[0]["content"]
+            .as_array()
+            .is_some_and(|items| items.is_empty()),
+        "a dropped empty image must leave user content empty, got {body}"
+    );
+    assert!(
+        !body.to_string().contains("prompt_cache_breakpoint"),
+        "a dropped image breakpoint must not be encoded, got {body}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("image url is empty")),
+        "an empty image url must be recorded, got {report:?}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("prompt cache breakpoint has no slot")),
+        "a breakpoint around an empty image must be recorded, got {report:?}"
+    );
+    assert!(
+        report.events.iter().any(|event| {
+            event.path == "items[2]"
+                && event
+                    .detail
+                    .contains("system message moved out of the turn list")
+        }),
+        "the later system item still moves because the prefix stayed open, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_user_empty_breakpoint_does_not_close_instructions() {
+    let ir = IrRequest::new(
+        "grok-4",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::PromptCacheBreakpoint {
+                    mode: "".into(),
+                    inner: Box::new(IrPart::Text("question".into())),
+                }],
+            },
+            IrItem::System {
+                text: "later".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, _) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    let instructions = body["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.contains("later"),
+        "an empty user mode must not close instructions, got {body}"
+    );
+    assert_eq!(
+        body["instructions"], "stable\n\nlater",
+        "an empty user mode must leave the unmarked note joined, got {body}"
+    );
+    assert!(
+        !json_has_key(&body, "prompt_cache_breakpoint"),
+        "an empty user mode must not be encoded, got {body}"
+    );
+}
+
+#[test]
+fn responses_assistant_thinking_breakpoint_does_not_close_instructions() {
+    let ir = IrRequest::new(
+        "grok-4",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::Assistant {
+                phase: None,
+                parts: vec![IrPart::PromptCacheBreakpoint {
+                    mode: "explicit".into(),
+                    inner: Box::new(IrPart::Thinking {
+                        text: "secret".into(),
+                        signature: None,
+                    }),
+                }],
+            },
+            IrItem::System {
+                text: "later-note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::User {
+                parts: vec![IrPart::Text("hello".into())],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable\n\nlater-note",
+        "a breakpoint dropped with thinking must not close instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 1, "got {body}");
+    assert_eq!(input[0]["role"], "user");
+    assert_eq!(
+        input[0].pointer("/content/0/text").and_then(Value::as_str),
+        Some("hello"),
+        "got {body}"
+    );
+    assert!(
+        !input.iter().any(|item| item["role"] == "system"),
+        "later-note must stay in instructions, got {body}"
+    );
+    let body_text = body.to_string();
+    assert!(
+        !body_text.contains("secret"),
+        "thinking text must not be encoded, got {body}"
+    );
+    assert!(
+        !body_text.contains("prompt_cache_breakpoint"),
+        "a dropped thinking breakpoint must not be encoded, got {body}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("prompt cache breakpoint has no slot")),
+        "a breakpoint dropped with thinking must be recorded, got {report:?}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("thinking has no Responses slot")),
+        "thinking must still be recorded, got {report:?}"
+    );
+}
+
+#[test]
+fn responses_function_output_thinking_breakpoint_does_not_close_instructions() {
+    let ir = IrRequest::new(
+        "grok-4",
+        vec![
+            IrItem::System {
+                text: "stable".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+            IrItem::FunctionOutput {
+                call_id: "call-1".into(),
+                output: String::new(),
+                is_error: false,
+                parts: vec![IrPart::PromptCacheBreakpoint {
+                    mode: "explicit".into(),
+                    inner: Box::new(IrPart::Thinking {
+                        text: "secret".into(),
+                        signature: None,
+                    }),
+                }],
+            },
+            IrItem::System {
+                text: "later-note".into(),
+                prompt_cache_breakpoint: None,
+                content_parts: vec![],
+            },
+        ],
+    );
+    let (bytes, report) = encode(Wire::Responses, &ir, &flatten_profile()).expect("encode");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        body["instructions"], "stable\n\nlater-note",
+        "a breakpoint dropped with thinking must not close instructions, got {body}"
+    );
+    let input = body["input"].as_array().expect("input");
+    assert_eq!(input.len(), 1, "got {body}");
+    assert_eq!(input[0]["type"], "function_call_output");
+    assert_eq!(
+        input[0]["output"].as_str(),
+        Some(""),
+        "a dropped thinking part must leave tool output empty, got {body}"
+    );
+    let body_text = body.to_string();
+    assert!(
+        !body_text.contains("secret"),
+        "thinking text must not be encoded, got {body}"
+    );
+    assert!(
+        !body_text.contains("prompt_cache_breakpoint"),
+        "a dropped thinking breakpoint must not be encoded, got {body}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("prompt cache breakpoint has no slot")),
+        "a breakpoint dropped with thinking must be recorded, got {report:?}"
+    );
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|event| event.detail.contains("thinking has no Responses slot")),
+        "thinking must still be recorded, got {report:?}"
+    );
+    assert!(
+        report.events.iter().any(|event| {
+            event.path == "items[2]"
+                && event
+                    .detail
+                    .contains("system message moved out of the turn list")
+        }),
+        "the later system item still moves because the prefix stayed open, got {report:?}"
+    );
+}
+
+#[test]
 fn responses_content_parts_do_not_close_instructions() {
     let ir = IrRequest::new(
         "gpt-5",
