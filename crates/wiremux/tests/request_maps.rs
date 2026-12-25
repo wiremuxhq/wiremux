@@ -5991,18 +5991,84 @@ fn multi_fragment_long_ttl_with_tools_tags_first_system_not_last() {
 }
 
 #[test]
-fn short_ttl_multi_system_tags_last_system_and_first_user() {
+fn short_ttl_multi_system_tags_first_system_and_first_user() {
+    let cases = [
+        ("absent", IrCache::enabled()),
+        ("short", IrCache::enabled().with_retention("short")),
+        ("5m", IrCache::enabled().with_retention("5m")),
+    ];
+    for (label, cache) in cases {
+        let ir = IrRequest::new(
+            "claude-opus-4-6",
+            vec![
+                IrItem::System {
+                    text: "static".into(),
+
+                    prompt_cache_breakpoint: None,
+                    content_parts: vec![],
+                },
+                IrItem::System {
+                    text: "resume".into(),
+
+                    prompt_cache_breakpoint: None,
+                    content_parts: vec![],
+                },
+                IrItem::User {
+                    parts: vec![IrPart::Text("hello".into())],
+                },
+            ],
+        )
+        .with_sampling(IrSampling::patch(|s| {
+            s.cache = cache;
+        }));
+        let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(
+            body.pointer("/system/0/text").and_then(Value::as_str),
+            Some("static"),
+            "{label}: system[0] text, got {body}"
+        );
+        assert_eq!(
+            body.pointer("/system/0/cache_control/type")
+                .and_then(Value::as_str),
+            Some("ephemeral"),
+            "{label}: system[0] type, got {body}"
+        );
+        assert!(
+            system_ttl(&body, 0).is_none(),
+            "{label}: system[0] has no ttl, got {body}"
+        );
+        assert_eq!(
+            body.pointer("/system/1/text").and_then(Value::as_str),
+            Some("resume"),
+            "{label}: system[1] text, got {body}"
+        );
+        assert!(
+            !system_has_cache_control(&body, 1),
+            "{label}: resume system must not be marked, got {body}"
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/0/cache_control/type")
+                .and_then(Value::as_str),
+            Some("ephemeral"),
+            "{label}: first user type, got {body}"
+        );
+        assert!(
+            body.pointer("/messages/0/content/0/cache_control/ttl")
+                .is_none(),
+            "{label}: user marker has no ttl, got {body}"
+        );
+        assert_eq!(count_cache_control(&body), 2, "{label}: got {body}");
+    }
+}
+
+#[test]
+fn short_ttl_one_system_tags_that_block_without_ttl() {
     let ir = IrRequest::new(
         "claude-opus-4-6",
         vec![
             IrItem::System {
-                text: "static".into(),
-
-                prompt_cache_breakpoint: None,
-                content_parts: vec![],
-            },
-            IrItem::System {
-                text: "resume".into(),
+                text: "rules".into(),
 
                 prompt_cache_breakpoint: None,
                 content_parts: vec![],
@@ -6017,20 +6083,38 @@ fn short_ttl_multi_system_tags_last_system_and_first_user() {
     }));
     let (bytes, _) = encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert!(
-        !system_has_cache_control(&body, 0),
-        "short TTL must not tag first system, got {body}"
+    let system = body
+        .get("system")
+        .and_then(Value::as_array)
+        .expect("system array");
+    assert_eq!(system.len(), 1, "one system block, got {body}");
+    assert_eq!(
+        system[0].get("text").and_then(Value::as_str),
+        Some("rules"),
+        "got {body}"
+    );
+    assert_eq!(
+        body.pointer("/system/0/cache_control/type")
+            .and_then(Value::as_str),
+        Some("ephemeral"),
+        "got {body}"
     );
     assert!(
-        system_has_cache_control(&body, 1),
-        "short TTL tags last system, got {body}"
-    );
-    assert!(
-        body.pointer("/messages/0/content/0/cache_control")
-            .is_some(),
-        "first user tagged, got {body}"
+        system_ttl(&body, 0).is_none(),
+        "short marker has no ttl, got {body}"
     );
     assert_eq!(count_cache_control(&body), 2, "got {body}");
+    assert_eq!(
+        body.pointer("/messages/0/content/0/cache_control/type")
+            .and_then(Value::as_str),
+        Some("ephemeral"),
+        "first user text, got {body}"
+    );
+    assert!(
+        body.pointer("/messages/0/content/0/cache_control/ttl")
+            .is_none(),
+        "user marker has no ttl, got {body}"
+    );
 }
 
 #[test]
@@ -6063,18 +6147,43 @@ fn encode_after_decode_strips_six_cache_markers_to_preferred_pair() {
         "hard cap 4, got {n} in {body}"
     );
     assert_eq!(n, 2, "preferred pair after remap, got {body}");
-    assert!(
-        system_has_cache_control(&body, 2),
-        "short TTL keeps last system, got {body}"
+    assert_eq!(
+        body.pointer("/system/0/text").and_then(Value::as_str),
+        Some("a"),
+        "system[0] stays the first fragment, got {body}"
+    );
+    assert_eq!(
+        body.pointer("/system/0/cache_control/type")
+            .and_then(Value::as_str),
+        Some("ephemeral"),
+        "system[0] must be ephemeral, got {body}"
     );
     assert!(
-        !system_has_cache_control(&body, 0),
-        "first system must be stripped on short TTL, got {body}"
+        system_ttl(&body, 0).is_none(),
+        "short marker has no ttl, got {body}"
+    );
+    assert!(
+        !system_has_cache_control(&body, 1),
+        "system[1] must not be marked, got {body}"
+    );
+    assert!(
+        !system_has_cache_control(&body, 2),
+        "system[2] must not be marked, got {body}"
     );
     assert!(
         body.pointer("/messages/0/content/0/cache_control")
             .is_some(),
         "first user kept, got {body}"
+    );
+    assert!(
+        body.pointer("/messages/1/content/0/cache_control")
+            .is_none(),
+        "assistant block must not be marked, got {body}"
+    );
+    assert!(
+        body.pointer("/messages/2/content/0/cache_control")
+            .is_none(),
+        "second user block must not be marked, got {body}"
     );
 }
 
