@@ -634,6 +634,24 @@ fn role_text_message(role: &str, text: &str, mode: Option<&str>) -> Value {
     }
 }
 
+/// A non-empty mode still present after encode closes the prefix.
+/// A mode dropped with its part, and an empty mode, do not.
+fn encoded_breakpoint_closes_instructions(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(encoded_breakpoint_closes_instructions),
+        Value::Object(map) => {
+            let kept = map
+                .get("prompt_cache_breakpoint")
+                .and_then(Value::as_object)
+                .and_then(|breakpoint| breakpoint.get("mode"))
+                .and_then(Value::as_str)
+                .is_some_and(|mode| !mode.is_empty());
+            kept || map.values().any(encoded_breakpoint_closes_instructions)
+        }
+        _ => false,
+    }
+}
+
 fn encode_items(
     ir: &IrRequest,
     restore_calls: bool,
@@ -641,8 +659,10 @@ fn encode_items(
 ) -> (Option<String>, Value) {
     let mut instructions = Vec::new();
     let mut input = Vec::new();
-    // A breakpoint closes the cached instructions prefix. Later notes stay
-    // in input so one changed line cannot rewrite that prefix.
+    // A breakpoint closes the cached instructions prefix. So does a
+    // non-empty mode that encode still writes. A mode dropped with its
+    // part does not. Later notes stay in input so one changed line
+    // cannot rewrite that prefix.
     let mut instructions_closed = false;
     for (idx, item) in ir.items.iter().enumerate() {
         match item {
@@ -652,9 +672,13 @@ fn encode_items(
                 content_parts,
             } => {
                 if !content_parts.is_empty() {
+                    let content = encode_parts(content_parts, true, report);
+                    if encoded_breakpoint_closes_instructions(&content) {
+                        instructions_closed = true;
+                    }
                     input.push(json!({
                         "role": "system",
-                        "content": encode_parts(content_parts, true, report),
+                        "content": content,
                     }));
                 } else if let Some(mode) = prompt_cache_breakpoint
                     .as_deref()
@@ -695,9 +719,13 @@ fn encode_items(
                 content_parts,
             } => {
                 if !content_parts.is_empty() {
+                    let content = encode_parts(content_parts, true, report);
+                    if encoded_breakpoint_closes_instructions(&content) {
+                        instructions_closed = true;
+                    }
                     input.push(json!({
                         "role": "developer",
-                        "content": encode_parts(content_parts, true, report),
+                        "content": content,
                     }));
                 } else if let Some(mode) = prompt_cache_breakpoint
                     .as_deref()
@@ -925,8 +953,8 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
     let visible: Vec<&IrPart> = parts
         .iter()
         .filter(|part| {
-            let (part, _) = super::peel_prompt_cache_all(part);
-            match part {
+            let (inner, _) = super::peel_prompt_cache_all(part);
+            let keep = match inner {
                 IrPart::ImageUrl { url, file_id, .. }
                     if url.trim().is_empty()
                         && file_id.as_deref().unwrap_or("").trim().is_empty() =>
@@ -958,18 +986,18 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                     false
                 }
                 IrPart::Raw { raw, .. } => {
-                    if let Some(IrPart::Audio { data, .. }) = super::plain_media_part(part)
+                    if let Some(IrPart::Audio { data, .. }) = super::plain_media_part(inner)
                         && data.trim().is_empty()
                     {
                         report.record("part.audio", LossAction::Drop, "audio data is empty");
                         false
                     } else if let Some(IrPart::ImageBase64 { data, .. }) =
-                        super::plain_media_part(part)
+                        super::plain_media_part(inner)
                         && data.trim().is_empty()
                     {
                         report.record("part.image", LossAction::Drop, "image data is empty");
                         false
-                    } else if super::plain_media_part(part).is_some() {
+                    } else if super::plain_media_part(inner).is_some() {
                         report.record("part.media_hint", LossAction::Drop, "no slot");
                         true
                     } else if let Some(detail) = responses_blocked_media_detail(raw) {
@@ -987,7 +1015,12 @@ fn encode_parts(parts: &[IrPart], input: bool, report: &mut LossReport) -> Value
                     }
                 }
                 _ => true,
+            };
+            // The payload decides the drop. Modes stay on the original part.
+            if !keep {
+                super::drop_prompt_cache_modes(part, report);
             }
+            keep
         })
         .collect();
     if visible.len() == 1
