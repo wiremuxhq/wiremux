@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.3](https://github.com/wiremuxhq/wiremux/compare/v0.12.2...v0.12.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* record a Converse drop for a function-call thought signature ([#849](https://github.com/wiremuxhq/wiremux/issues/849)) ([d181edd](https://github.com/wiremuxhq/wiremux/commit/d181eddb2301de95af8890cc4970b2cbdd2dec09)), refs [#848](https://github.com/wiremuxhq/wiremux/issues/848)
+
 ## [0.12.2](https://github.com/wiremuxhq/wiremux/compare/v0.12.1...v0.12.2) (2026-12-25)
 
 
