@@ -74,6 +74,7 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn("python3 scripts/test_package_release_binary.py", text)
         self.assertIn("python3 scripts/test_render_release_extras.py", text)
         self.assertIn("python3 scripts/test_upload_release_binaries.py", text)
+        self.assertIn("python3 scripts/check_model_matrix_literals.py", text)
         self.assertIn("release-please-config.json", text)
         self.assertIn("- 'fuzz/**'", text)
         self.assertIn(

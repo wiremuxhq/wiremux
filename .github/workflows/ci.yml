@@ -141,6 +141,7 @@ jobs:
         run: bash scripts/check-cargo-package.sh
       - run: python3 scripts/test_workflow_triggers.py
       - run: python3 scripts/test_semver_baseline.py
+      - run: python3 scripts/check_model_matrix_literals.py
       - run: python3 scripts/test_package_release_binary.py
       - run: python3 scripts/test_render_release_extras.py
       - run: python3 scripts/test_upload_release_binaries.py
