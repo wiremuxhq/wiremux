@@ -129,6 +129,7 @@ jobs:
   publish-crates:
     name: Publish crates.io
     needs: release-please
+    timeout-minutes: 25
     if: >-
       always() && !failure() && !cancelled() &&
       needs.release-please.outputs.release_created == 'true'
