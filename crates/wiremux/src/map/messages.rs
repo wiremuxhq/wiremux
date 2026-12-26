@@ -4,6 +4,11 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use super::matrix::{
+    DisabledThinking, MODEL_FORCES_TOOL_CHOICE_AUTO, MODEL_REJECTS_DISABLED_THINKING,
+    MODEL_REJECTS_ENABLED_THINKING, MODEL_SHOULD_USE_ADAPTIVE_THINKING, RequestedThinking,
+    ToolChoicePolicy, messages_policy,
+};
 use super::tools::{PreparedTool, decode_tool};
 use super::{
     MapError, bool_field, drop_dest_chat_sampling_extras, drop_dest_logprobs,
@@ -2186,7 +2191,7 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     if let Some(stream) = s.stream {
         body["stream"] = json!(stream);
     }
-    encode_thinking(&ir.model, s, body, report);
+    let suppress_effort = encode_thinking(&ir.model, s, body, report);
     omit_sampling_rejected_by_thinking(s, body, report);
     omit_forced_tool_choice_rejected_by_model(&ir.model, body, report);
     if s.json_schema_strict.is_some() {
@@ -2219,7 +2224,7 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     if !s.include.is_empty() {
         report.record("sampling.include", LossAction::Drop, "no slot");
     }
-    encode_output_config(&ir.model, s, body, report);
+    encode_output_config(s, body, report, suppress_effort);
     if s.json_object == Some(true) {
         report.record("sampling.json_object", LossAction::Drop, "no slot");
     }
@@ -2228,18 +2233,15 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     }
 }
 
-fn encode_output_config(model: &str, s: &IrSampling, body: &mut Value, report: &mut LossReport) {
+fn encode_output_config(
+    s: &IrSampling,
+    body: &mut Value,
+    report: &mut LossReport,
+    suppress_effort: bool,
+) {
     let mut out = serde_json::Map::new();
-    // Disabled thinking drops effort. Families that reject `type` disabled
-    // omit `thinking` and still write effort. A kept native thinking object
-    // still drops effort inside `encode_thinking`.
-    let native_blocks_effort = s.include_thoughts == Some(false)
-        && s.messages_thinking
-            .as_ref()
-            .is_some_and(messages_native_thinking_kept);
-    let keep_effort = s.include_thoughts != Some(false)
-        || (messages_rejects_disabled_thinking(model) && !native_blocks_effort);
-    if keep_effort
+    // One flag, so a native object and an omitted thinking key cannot disagree.
+    if !suppress_effort
         && let Some(effort) = s
             .reasoning_effort
             .as_deref()
@@ -2279,40 +2281,21 @@ fn encode_output_config(model: &str, s: &IrSampling, body: &mut Value, report: &
 const MESSAGES_DEFAULT_COMPLETION_TOKENS: u32 = 4096;
 const MESSAGES_DEFAULT_THINKING_BUDGET: u32 = 10240;
 
-fn messages_native_thinking_kept(thinking: &Value) -> bool {
-    thinking
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| {
-            let kind = kind.trim();
-            kind == "adaptive" || kind == "between_tools"
-        })
-}
-
 /// Messages `thinking`.
 ///
-/// `none` does not enable a budget. An effort string is not sent as both
-/// `budget_tokens` and `output_config.effort`. Opus 4.7, Opus 4.8, Opus 5,
-/// Sonnet 5, Fable 5, Mythos 5, and Haiku 5.5 reject `thinking.type`
-/// enabled, so they get `type` adaptive with no `budget_tokens`. Opus 4.6
-/// and Sonnet 4.6 still accept a budget. Encode adaptive for those two
-/// because the budget is deprecated. That loss is not a rejection.
-/// Fable 5 and Mythos 5 also reject `thinking.type` disabled: omit
-/// `thinking` and still write `output_config.effort`. Haiku 5.5, Opus 4.6,
-/// and Sonnet 4.6 still write `type` disabled. A dated suffix is the same
-/// family. A `-` immediately before the family is the same family
-/// (`sxs-claude-opus-4-7`, `sxs-claude-fable-5`). `claude-opus-4-70` is
-/// not `claude-opus-4-7`. `claude-fable-50` is not Fable 5.
-/// `claude-haiku-50` is not Haiku 5.5. `claude-opus-4-60` is not Opus 4.6.
-/// `myclaude-fable-5` has no hyphen before `claude` and is not Fable 5.
-/// `anthropic.` is stripped first, including one region label in front of
-/// it.
-fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut LossReport) {
-    if let Some(native) = s
-        .messages_thinking
-        .as_ref()
-        .filter(|thinking| messages_native_thinking_kept(thinking))
-    {
+/// Returns whether `output_config.effort` must be suppressed.
+/// A native adaptive or between_tools object is copied through.
+/// Effort alone does not invent a budget.
+fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut LossReport) -> bool {
+    if let Some(native) = s.messages_thinking.as_ref().filter(|thinking| {
+        thinking
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| {
+                let kind = kind.trim();
+                kind == "adaptive" || kind == "between_tools"
+            })
+    }) {
         body["thinking"] = native.clone();
         report.record(
             "sampling.messages_thinking",
@@ -2358,7 +2341,7 @@ fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut L
                 );
             }
         }
-        return;
+        return s.include_thoughts == Some(false);
     }
     if s.messages_thinking.is_some() {
         report.record(
@@ -2367,27 +2350,56 @@ fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut L
             "not adaptive or between_tools",
         );
     }
+    let policy = messages_policy(model);
     let effort = s
         .reasoning_effort
         .as_deref()
         .filter(|effort| !effort.trim().is_empty());
     if s.include_thoughts == Some(false) {
-        if messages_rejects_disabled_thinking(model) {
+        return encode_thinking_disabled(policy.disabled, s, effort, body, report);
+    }
+    let want_enable = s.include_thoughts == Some(true)
+        || s.max_reasoning_tokens.is_some()
+        || s.thinking_budget.is_some();
+    if !want_enable {
+        return false;
+    }
+    match policy.requested {
+        RequestedThinking::AdaptiveRejectManual => {
+            write_adaptive(MODEL_REJECTS_ENABLED_THINKING, s, effort, body, report);
+        }
+        RequestedThinking::AdaptiveDeprecatedBudget => {
+            write_adaptive(MODEL_SHOULD_USE_ADAPTIVE_THINKING, s, effort, body, report);
+        }
+        RequestedThinking::EnabledBudget => write_enabled_budget(s, effort, body, report),
+    }
+    false
+}
+
+fn encode_thinking_disabled(
+    disabled: DisabledThinking,
+    s: &IrSampling,
+    effort: Option<&str>,
+    body: &mut Value,
+    report: &mut LossReport,
+) -> bool {
+    match disabled {
+        DisabledThinking::Omit => {
             report.record(
                 "sampling.include_thoughts",
                 LossAction::Drop,
                 MODEL_REJECTS_DISABLED_THINKING,
             );
-            if s.max_reasoning_tokens.is_some() {
+            if s.thinking_budget.is_some() {
                 report.record(
-                    "sampling.max_reasoning_tokens",
+                    "sampling.thinking_budget",
                     LossAction::Drop,
                     MODEL_REJECTS_DISABLED_THINKING,
                 );
             }
-            if s.thinking_budget.is_some() {
+            if s.max_reasoning_tokens.is_some() {
                 report.record(
-                    "sampling.thinking_budget",
+                    "sampling.max_reasoning_tokens",
                     LossAction::Drop,
                     MODEL_REJECTS_DISABLED_THINKING,
                 );
@@ -2399,80 +2411,81 @@ fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut L
                     "messages output_config.effort",
                 );
             }
-            return;
+            false
         }
-        body["thinking"] = json!({ "type": "disabled" });
-        report.record(
-            "sampling.include_thoughts",
-            LossAction::Preserve,
-            "messages thinking",
-        );
-        if effort.is_some() {
-            report.record(
-                "sampling.reasoning_effort",
-                LossAction::Drop,
-                "thinking disabled",
-            );
-        }
-        if s.max_reasoning_tokens.is_some() {
-            report.record(
-                "sampling.max_reasoning_tokens",
-                LossAction::Drop,
-                "thinking disabled",
-            );
-        }
-        if s.thinking_budget.is_some() {
-            report.record(
-                "sampling.thinking_budget",
-                LossAction::Drop,
-                "thinking disabled",
-            );
-        }
-        return;
-    }
-
-    let want_enable = s.include_thoughts == Some(true)
-        || s.max_reasoning_tokens.is_some()
-        || s.thinking_budget.is_some();
-    if !want_enable {
-        return;
-    }
-
-    let rejects_enabled = messages_rejects_manual_thinking(model);
-    if rejects_enabled || messages_deprecated_thinking_budget(model) {
-        let budget_detail = if rejects_enabled {
-            MODEL_REJECTS_ENABLED_THINKING
-        } else {
-            MODEL_SHOULD_USE_ADAPTIVE_THINKING
-        };
-        body["thinking"] = json!({ "type": "adaptive" });
-        if s.include_thoughts == Some(true) {
+        DisabledThinking::WriteDisabled => {
+            body["thinking"] = json!({ "type": "disabled" });
             report.record(
                 "sampling.include_thoughts",
                 LossAction::Preserve,
                 "messages thinking",
             );
+            if effort.is_some() {
+                report.record(
+                    "sampling.reasoning_effort",
+                    LossAction::Drop,
+                    "thinking disabled",
+                );
+            }
+            if s.max_reasoning_tokens.is_some() {
+                report.record(
+                    "sampling.max_reasoning_tokens",
+                    LossAction::Drop,
+                    "thinking disabled",
+                );
+            }
+            if s.thinking_budget.is_some() {
+                report.record(
+                    "sampling.thinking_budget",
+                    LossAction::Drop,
+                    "thinking disabled",
+                );
+            }
+            true
         }
-        if s.max_reasoning_tokens.is_some() {
-            report.record(
-                "sampling.max_reasoning_tokens",
-                LossAction::Drop,
-                budget_detail,
-            );
-        }
-        if s.thinking_budget.is_some() {
-            report.record("sampling.thinking_budget", LossAction::Drop, budget_detail);
-        }
-        if effort.is_some() {
-            report.record(
-                "sampling.reasoning_effort",
-                LossAction::Preserve,
-                "messages output_config.effort",
-            );
-        }
-        return;
     }
+}
 
+fn write_adaptive(
+    budget_detail: &str,
+    s: &IrSampling,
+    effort: Option<&str>,
+    body: &mut Value,
+    report: &mut LossReport,
+) {
+    body["thinking"] = json!({ "type": "adaptive" });
+    if s.include_thoughts == Some(true) {
+        report.record(
+            "sampling.include_thoughts",
+            LossAction::Preserve,
+            "messages thinking",
+        );
+    }
+    if s.max_reasoning_tokens.is_some() {
+        report.record(
+            "sampling.max_reasoning_tokens",
+            LossAction::Drop,
+            budget_detail,
+        );
+    }
+    if s.thinking_budget.is_some() {
+        report.record("sampling.thinking_budget", LossAction::Drop, budget_detail);
+    }
+    if effort.is_some() {
+        report.record(
+            "sampling.reasoning_effort",
+            LossAction::Preserve,
+            "messages output_config.effort",
+        );
+    }
+}
+
+fn write_enabled_budget(
+    s: &IrSampling,
+    effort: Option<&str>,
+    body: &mut Value,
+    report: &mut LossReport,
+) {
     let budget = s
         .max_reasoning_tokens
         .or(s.thinking_budget)
@@ -2515,7 +2528,6 @@ fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut L
             "messages output_config.effort",
         );
     }
-
     let current = body.get("max_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
     if current <= budget {
         let raised = budget.saturating_add(MESSAGES_DEFAULT_COMPLETION_TOKENS);
@@ -2584,141 +2596,12 @@ fn omit_sampling_rejected_by_thinking(s: &IrSampling, body: &mut Value, report: 
     }
 }
 
-/// Loss detail when a listed Claude family cannot take Messages `tool` or `any`.
-const MODEL_FORCES_TOOL_CHOICE_AUTO: &str = "model forces tool_choice auto";
-
-/// Loss detail when a listed Claude family cannot take `thinking.type` enabled.
-const MODEL_REJECTS_ENABLED_THINKING: &str = "model rejects thinking.type enabled";
-
-/// Loss detail when Fable 5 or Mythos 5 cannot take `thinking.type` disabled.
-const MODEL_REJECTS_DISABLED_THINKING: &str = "model rejects thinking.type disabled";
-
-/// Loss detail when Opus 4.6 or Sonnet 4.6 should send adaptive thinking.
-/// The API still accepts a budget, so this is not a rejection.
-const MODEL_SHOULD_USE_ADAPTIVE_THINKING: &str = "model should use adaptive thinking";
-
-/// Families that reject Messages `tool_choice` type `tool` and `any`.
-/// `claude-fable-5` covers Fable 5, 5-1, and 5-2. `claude-mythos-5` covers
-/// Mythos the same way. `claude-fable-50` is not Fable 5. Haiku 5.5 is not
-/// in this list. Opus 5.5 and Sonnet 5.5 stay. A dated suffix
-/// (`claude-opus-5-5-20260101`) is the same family. A `-` immediately
-/// before the family is the same family (`sxs-claude-fable-5`).
-/// `claude-opus-4-70` is not `claude-opus-4-7`. `myclaude-fable-5` has no
-/// hyphen before `claude` and is not this family. `anthropic.` is stripped
-/// first, including one region label in front of it.
-const FORCED_TOOL_REJECTING_FAMILIES: &[&str] = &[
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-fable-5",
-    "claude-mythos-5",
-];
-
-/// Families that reject Messages `thinking.type` enabled and `budget_tokens`.
-/// Adaptive is the only thinking mode. The loss detail is
-/// `model rejects thinking.type enabled`. `claude-opus-5` covers
-/// `claude-opus-5-5`. `claude-sonnet-5` covers `claude-sonnet-5-5`.
-/// `claude-fable-5` covers Fable 5, 5-1, and 5-2. `claude-mythos-5` covers
-/// Mythos the same way. `claude-haiku-5` covers Haiku 5.5
-/// (`claude-haiku-5-5`). `claude-haiku-4-5` and `claude-haiku-50` are not
-/// Haiku 5.5. `claude-fable-50` is not Fable 5. These families do not all
-/// reject `thinking.type` disabled. See
-/// `DISABLED_THINKING_REJECTING_FAMILIES`. A dated suffix
-/// (`claude-opus-4-8-20260101`) is the same family. A `-` immediately
-/// before the family is the same family (`sxs-claude-opus-4-7`).
-/// `claude-opus-4-70` is not `claude-opus-4-7`. `myclaude-opus-4-7` has
-/// no hyphen before `claude` and is not this family. `anthropic.` is
-/// stripped first, including one region label in front of it.
-const MANUAL_THINKING_REJECTING_FAMILIES: &[&str] = &[
-    "claude-opus-4-7",
-    "claude-opus-4-8",
-    "claude-opus-5",
-    "claude-sonnet-5",
-    "claude-fable-5",
-    "claude-mythos-5",
-    "claude-haiku-5",
-];
-
-/// Families that reject Messages `thinking.type` disabled.
-/// Omit `thinking` and still write `output_config.effort`. Haiku 5.5,
-/// Opus 4.6, and Sonnet 4.6 are not in this list: they still write
-/// `type` disabled. A dated suffix is the same family. A `-` immediately
-/// before the family is the same family (`sxs-claude-fable-5`).
-/// `claude-fable-50` is not Fable 5. `myclaude-fable-5` has no hyphen
-/// before `claude` and is not this family.
-const DISABLED_THINKING_REJECTING_FAMILIES: &[&str] = &["claude-fable-5", "claude-mythos-5"];
-
-/// Opus 4.6 and Sonnet 4.6 still accept an enabled budget. That budget is
-/// deprecated, so encode sends `thinking.type` adaptive and omits
-/// `budget_tokens`. The loss detail is `model should use adaptive thinking`,
-/// not `model rejects thinking.type enabled`. `include_thoughts` false still
-/// writes `type` disabled. `claude-opus-4-5` and `claude-sonnet-4-5` stay
-/// on the enabled budget. `claude-opus-4-60` is not Opus 4.6. A dated
-/// suffix is the same family. A `-` immediately before the family is the
-/// same family (`sxs-claude-opus-4-6`).
-const DEPRECATED_THINKING_BUDGET_FAMILIES: &[&str] = &["claude-opus-4-6", "claude-sonnet-4-6"];
-
-fn messages_model_stem(model: &str) -> String {
-    let segment = model.rsplit('/').next().unwrap_or(model).trim();
-    let mut id = segment.to_ascii_lowercase();
-    if let Some(rest) = anthropic_provider_rest(&id) {
-        id = rest.to_string();
-    }
-    if let Some((stem, _)) = id.split_once('@') {
-        id = stem.trim().to_string();
-    }
-    id
-}
-
-/// One `anthropic.` provider marker, or one region label in front of it.
-fn anthropic_provider_rest(id: &str) -> Option<&str> {
-    let (prefix, rest) = id.split_once("anthropic.")?;
-    if prefix.is_empty() {
-        return Some(rest);
-    }
-    let region = prefix.strip_suffix('.')?;
-    if region.is_empty() || region.contains('.') {
-        return None;
-    }
-    Some(rest)
-}
-
-fn rejects_forced_tool_choice(model: &str) -> bool {
-    messages_model_in_families(model, FORCED_TOOL_REJECTING_FAMILIES)
-}
-
-/// True when this model rejects Messages `thinking.type` enabled.
-fn messages_rejects_manual_thinking(model: &str) -> bool {
-    messages_model_in_families(model, MANUAL_THINKING_REJECTING_FAMILIES)
-}
-
-/// True when this model rejects Messages `thinking.type` disabled.
-fn messages_rejects_disabled_thinking(model: &str) -> bool {
-    messages_model_in_families(model, DISABLED_THINKING_REJECTING_FAMILIES)
-}
-
-/// True when an enabled budget is deprecated and adaptive is encoded instead.
-fn messages_deprecated_thinking_budget(model: &str) -> bool {
-    messages_model_in_families(model, DEPRECATED_THINKING_BUDGET_FAMILIES)
-}
-
-fn messages_model_in_families(model: &str, families: &[&str]) -> bool {
-    let stem = messages_model_stem(model);
-    super::model_id_matches_at_hyphen_boundary(&stem, |id| {
-        families.iter().any(|family| {
-            id == *family
-                || id
-                    .strip_prefix(family)
-                    .is_some_and(|rest| rest.starts_with('-'))
-        })
-    })
-}
-
 fn omit_forced_tool_choice_rejected_by_model(
     model: &str,
     body: &mut Value,
     report: &mut LossReport,
 ) {
-    if !rejects_forced_tool_choice(model) {
+    if messages_policy(model).tool != ToolChoicePolicy::ForceAuto {
         return;
     }
     let kind = body.pointer("/tool_choice/type").and_then(Value::as_str);

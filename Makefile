@@ -21,6 +21,7 @@ check: ## fmt, clippy, test, deny, semver, public surfaces, trigger lock
 	python3 scripts/test_semver_baseline.py
 	bash scripts/check-semver.sh
 	python3 scripts/test_semver_lints.py
+	python3 scripts/check_model_matrix_literals.py
 	python3 scripts/test_package_release_binary.py
 	python3 scripts/test_render_release_extras.py
 	python3 scripts/test_upload_release_binaries.py

@@ -1279,18 +1279,7 @@ fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Va
 }
 
 fn uses_max_completion_tokens(model: &str) -> bool {
-    let id = super::openai_model_leaf(model).to_ascii_lowercase();
-    super::model_id_matches_at_hyphen_boundary(&id, max_completion_leaf)
-}
-
-fn max_completion_leaf(id: &str) -> bool {
-    id == "o1"
-        || id.starts_with("o1-")
-        || id == "o3"
-        || id.starts_with("o3-")
-        || id == "o4"
-        || id.starts_with("o4-")
-        || id.starts_with("gpt-5")
+    super::matrix::chat_uses_max_completion_tokens(model)
 }
 
 fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
