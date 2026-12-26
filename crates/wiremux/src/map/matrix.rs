@@ -126,7 +126,8 @@ pub(crate) enum MatchKind {
     /// Hyphen family `stem`, then exclude `id.starts_with(except)`.
     /// Chat stop for `o3` / `o3-mini`: `except` is `o3-mini`.
     HyphenFamilyExcept { except: &'static str },
-    /// Digits after `gemini-` are exactly `digits`.
+    /// Digits after `gemini-` are exactly `digits`, and the next character
+    /// is the end, `-`, or `.`. `gemini-2pro` does not match generation `2`.
     GeminiGeneration { digits: &'static str },
 }
 
@@ -308,9 +309,13 @@ pub(crate) fn gpt5_sampling_from_rows(rows: &[MatrixRow], model: &str) -> Gpt5Sa
     resolve(rows, model, |row| row.gpt5_sampling).unwrap_or(Gpt5Sampling::Allow)
 }
 
-/// Older gpt-5, gpt-5-mini, and gpt-5-nano always reject temperature,
-/// top_p, and logprobs. gpt-5.1 and gpt-5.2 reject them only when
-/// reasoning effort is set to something other than none.
+/// Effort rule for Responses temperature, top_p, and logprobs, and for
+/// Chat logprobs. Older gpt-5, gpt-5-mini, and gpt-5-nano always reject
+/// those. gpt-5.1 and gpt-5.2 reject them only when reasoning effort is
+/// set to something other than none.
+///
+/// Chat temperature and top_p are not this predicate. Every max-completion
+/// id drops them, including gpt-5.1 and gpt-5.2 when effort is none or unset.
 ///
 /// The leaf test also applies to a suffix that starts after `-`.
 pub(crate) fn gpt5_sampling_params_rejected(model: &str, effort: Option<&str>) -> bool {
