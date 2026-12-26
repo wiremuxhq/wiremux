@@ -748,16 +748,13 @@ fn gemini_thinking_level(effort: &str) -> Option<GeminiThinkingLevel> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    Some(match lower.as_str() {
-        "low" | "medium" | "high" | "minimal" | "xhigh" => GeminiThinkingLevel::Emit(lower),
-        "x-high" => GeminiThinkingLevel::Emit("xhigh".into()),
-        _ => GeminiThinkingLevel::Unmapped,
-    })
-}
-
-fn gemini_model_leaf(model: &str) -> &str {
-    let leaf = super::openai_model_leaf(model).trim();
-    leaf.split(':').next().unwrap_or(leaf)
+    if lower == "x-high" {
+        return Some(GeminiThinkingLevel::Emit("xhigh".into()));
+    }
+    if super::matrix::GEMINI_THINKING_LEVELS.contains(&lower.as_str()) {
+        return Some(GeminiThinkingLevel::Emit(lower));
+    }
+    Some(GeminiThinkingLevel::Unmapped)
 }
 
 /// Gemini 2.x accepts `thinkingBudget` and rejects `thinkingLevel`.
@@ -767,21 +764,7 @@ fn gemini_model_leaf(model: &str) -> &str {
 /// After the leaf split and the `:` suffix split, a `-` immediately
 /// before `gemini-` is still this test. The digits must be exactly `2`.
 fn gemini_thinking_budget_only(model: &str) -> bool {
-    let id = gemini_model_leaf(model).to_ascii_lowercase();
-    super::model_id_matches_at_hyphen_boundary(&id, gemini_generation_is_2)
-}
-
-fn gemini_generation_is_2(id: &str) -> bool {
-    let Some(rest) = id.strip_prefix("gemini-") else {
-        return false;
-    };
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return false;
-    }
-    let after = &rest[digits.len()..];
-    let generation = after.is_empty() || after.starts_with('-') || after.starts_with('.');
-    generation && digits == "2"
+    super::matrix::gemini_thinking_budget_only(model)
 }
 
 fn decode_tool_choice(value: &Value) -> IrToolChoice {

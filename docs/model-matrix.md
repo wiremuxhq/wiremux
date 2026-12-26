@@ -1,0 +1,58 @@
+# Model matrix
+
+The matrix does not discover brand-new vendor models by itself.
+An id with no row keeps the default encode. Gap rows are not live
+policy. This file is a render of the private table in
+`crates/wiremux/src/map/matrix.rs`.
+
+<!-- model-matrix:start -->
+| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Chat stop | GPT-5 sampling | Gemini thinking | Chat max tokens | Status | Tracks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `claude-opus-4-7` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 823 |
+| `claude-opus-4-8` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 823 |
+| `claude-opus-5` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 823 |
+| `claude-sonnet-5` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 823 |
+| `claude-fable-5` | messages | hyphen family | adaptive, reject manual | omit | force auto |  |  |  |  | contract | 856 |
+| `claude-mythos-5` | messages | hyphen family | adaptive, reject manual | omit | force auto |  |  |  |  | contract | 856 |
+| `claude-haiku-5-5` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 857 |
+| `claude-opus-4-6` | messages | hyphen family | adaptive, deprecated budget | write disabled | keep |  |  |  |  | contract | 858 |
+| `claude-sonnet-4-6` | messages | hyphen family | adaptive, deprecated budget | write disabled | keep |  |  |  |  | contract | 858 |
+| `claude-opus-5-5` | messages | hyphen family | adaptive, reject manual | write disabled | force auto |  |  |  |  | contract | 823 |
+| `claude-sonnet-5-5` | messages | hyphen family | adaptive, reject manual | write disabled | force auto |  |  |  |  | contract | 823 |
+| `o3` | openai leaf | hyphen family except `o3-mini` |  |  |  | drop |  |  |  | contract | 823 |
+| `o4-mini` | openai leaf | hyphen family |  |  |  | drop |  |  |  | contract | 823 |
+| `o1` | openai leaf | hyphen family |  |  |  |  |  |  | max completion | contract |  |
+| `o3` | openai leaf | hyphen family |  |  |  |  |  |  | max completion | contract |  |
+| `o4` | openai leaf | hyphen family |  |  |  |  |  |  | max completion | contract |  |
+| `gpt-5` | openai leaf | prefix `gpt-5` |  |  |  |  |  |  | max completion | contract |  |
+| `gpt-5` | openai leaf | exact |  |  |  |  | always |  |  | contract | 823 |
+| `gpt-5-20` | openai leaf | prefix `gpt-5-20` |  |  |  |  | always |  |  | contract |  |
+| `gpt-5-mini` | openai leaf | hyphen family |  |  |  |  | always |  |  | contract |  |
+| `gpt-5-nano` | openai leaf | hyphen family |  |  |  |  | always |  |  | contract |  |
+| `gpt-5.1` | openai leaf | hyphen family |  |  |  |  | unless effort none |  |  | contract | 823 |
+| `gpt-5.2` | openai leaf | hyphen family |  |  |  |  | unless effort none |  |  | contract |  |
+| `gemini-2` | gemini leaf | generation `2` |  |  |  |  |  | budget not level |  | contract | 811, 823 |
+
+## Negative ids
+
+- `claude-fable-50`
+- `myclaude-fable-5`
+- `claude-mythos-preview`
+- `claude-opus-4-70`
+- `sxs-claude-opus-4-70`
+- `myclaude-opus-4-7`
+- `claude-opus-4-60`
+- `claude-opus-4-5`
+- `claude-sonnet-4-5`
+- `claude-haiku-4-5`
+- `claude-haiku-4-5-20251001`
+- `claude-haiku-50`
+- `claude-haiku-5`
+- `claude-haiku-5-50`
+
+## Not model gates
+
+- Converse thoughtSignature has no Converse slot (#848). No IR field.
+- Responses cache breakpoints (#841, #851) are not model-id gates.
+- Messages short retention (#854) is not a model-id gate.
+<!-- model-matrix:end -->

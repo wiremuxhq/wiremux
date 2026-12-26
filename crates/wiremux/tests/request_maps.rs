@@ -7695,328 +7695,48 @@ fn messages_encode_emits_thinking_enabled_on_opus_4_5_with_effort() {
 }
 
 #[test]
-fn messages_fable_5_and_mythos_5_send_adaptive_thinking() {
-    for model in [
-        "claude-fable-5",
-        "claude-mythos-5",
-        "claude-fable-5-1",
-        "claude-mythos-5-2",
-        "claude-fable-5-20260101",
-        "sxs-claude-fable-5",
-        "sxs-claude-mythos-5-1",
-    ] {
-        let (body, report) = encode_messages_model(
-            model,
-            IrSampling::patch(|s| {
-                s.include_thoughts = Some(true);
-                s.thinking_budget = Some(2048);
-                s.reasoning_effort = Some("high".into());
-            }),
-        );
-        assert_eq!(
-            body.get("thinking"),
-            Some(&serde_json::json!({"type": "adaptive"})),
-            "{model} must send adaptive with no budget, got {body}"
-        );
-        assert!(
-            body.pointer("/thinking/budget_tokens").is_none(),
-            "{model} must not write budget_tokens, got {body}"
-        );
-        assert_eq!(
-            body.pointer("/output_config/effort")
-                .and_then(Value::as_str),
-            Some("high"),
-            "{model} must keep effort beside adaptive thinking, got {body}"
-        );
-        assert_eq!(
-            loss_detail(&report, "sampling.thinking_budget"),
-            vec!["model rejects thinking.type enabled"],
-            "{model} must drop thinking_budget, got {report:?}"
-        );
-        assert_eq!(
-            body.get("max_tokens"),
-            Some(&serde_json::json!(4096)),
-            "{model} must not raise max_tokens from a dropped budget, got {body}"
-        );
-    }
-    let (body, report) = encode_messages_model(
-        "claude-mythos-5",
-        IrSampling::patch(|s| {
-            s.max_reasoning_tokens = Some(2048);
-        }),
-    );
-    assert_eq!(
-        body.get("thinking"),
-        Some(&serde_json::json!({"type": "adaptive"})),
-        "max_reasoning_tokens on Mythos 5 must send adaptive, got {body}"
-    );
-    assert_eq!(
-        loss_detail(&report, "sampling.max_reasoning_tokens"),
-        vec!["model rejects thinking.type enabled"],
-        "Mythos 5 must drop max_reasoning_tokens, got {report:?}"
-    );
-    let (thoughts_only, _) = encode_messages_model(
-        "claude-fable-5-2",
-        IrSampling::patch(|s| {
-            s.include_thoughts = Some(true);
-        }),
-    );
-    assert_eq!(
-        thoughts_only.get("thinking"),
-        Some(&serde_json::json!({"type": "adaptive"})),
-        "include_thoughts alone must not invent budget_tokens, got {thoughts_only}"
-    );
-    assert!(
-        thoughts_only.pointer("/thinking/budget_tokens").is_none(),
-        "fable 5-2 must not invent 10240, got {thoughts_only}"
-    );
-    for model in ["claude-fable-50", "myclaude-fable-5"] {
-        let (body, _) = encode_messages_model(
-            model,
-            IrSampling::patch(|s| {
-                s.thinking_budget = Some(2048);
-            }),
-        );
-        assert_eq!(
-            body.get("thinking"),
-            Some(&serde_json::json!({
-                "type": "enabled",
-                "budget_tokens": 2048
-            })),
-            "{model} must keep an enabled budget, got {body}"
-        );
-    }
-}
-
-#[test]
-fn messages_fable_5_and_mythos_5_omit_disabled_thinking() {
-    for model in [
-        "claude-fable-5",
-        "claude-mythos-5",
-        "claude-mythos-5-1",
-        "sxs-claude-fable-5",
-    ] {
-        let (body, report) = encode_messages_model(
-            model,
-            IrSampling::patch(|s| {
-                s.include_thoughts = Some(false);
-                s.reasoning_effort = Some("high".into());
-                s.thinking_budget = Some(2048);
-            }),
-        );
-        assert!(
-            body.get("thinking").is_none(),
-            "{model} must omit thinking when disabled is not accepted, got {body}"
-        );
-        assert!(
-            body.pointer("/thinking/budget_tokens").is_none(),
-            "{model} must not write a budget when thinking is omitted, got {body}"
-        );
-        assert_eq!(
-            body.pointer("/output_config/effort")
-                .and_then(Value::as_str),
-            Some("high"),
-            "{model} must keep effort when thinking is omitted, got {body}"
-        );
-        assert_eq!(
-            loss_detail(&report, "sampling.include_thoughts"),
-            vec!["model rejects thinking.type disabled"],
-            "{model} must record that disabled thinking is not accepted, got {report:?}"
-        );
-        assert!(
-            !loss_dropped(&report, "sampling.reasoning_effort"),
-            "{model} must not drop effort, got {report:?}"
-        );
-    }
-    for model in ["claude-haiku-5-5", "claude-opus-4-6", "claude-sonnet-4-6"] {
-        let (body, report) = encode_messages_model(
-            model,
-            IrSampling::patch(|s| {
-                s.include_thoughts = Some(false);
-                s.reasoning_effort = Some("high".into());
-            }),
-        );
-        assert_eq!(
-            body.pointer("/thinking/type").and_then(Value::as_str),
-            Some("disabled"),
-            "{model} must still write type disabled, got {body}"
-        );
-        assert!(
-            body.pointer("/output_config/effort").is_none(),
-            "{model} must not emit effort when thinking is disabled, got {body}"
-        );
-        assert!(
-            loss_dropped(&report, "sampling.reasoning_effort"),
-            "{model} must drop effort when thinking is disabled, got {report:?}"
-        );
-    }
-}
-
-#[test]
-fn messages_haiku_5_5_sends_adaptive_thinking() {
-    for model in [
-        "claude-haiku-5-5",
-        "sxs-claude-haiku-5-5",
-        "anthropic.claude-haiku-5-5",
-    ] {
-        let (body, report) = encode_messages_model(
-            model,
-            IrSampling::patch(|s| {
-                s.thinking_budget = Some(2048);
-                s.reasoning_effort = Some("low".into());
-            }),
-        );
-        assert_eq!(
-            body.get("thinking"),
-            Some(&serde_json::json!({"type": "adaptive"})),
-            "{model} must send adaptive with no budget, got {body}"
-        );
-        assert!(
-            body.pointer("/thinking/budget_tokens").is_none(),
-            "{model} must not write budget_tokens, got {body}"
-        );
-        assert_eq!(
-            body.pointer("/output_config/effort")
-                .and_then(Value::as_str),
-            Some("low"),
-            "{model} must keep effort, got {body}"
-        );
-        assert_eq!(
-            loss_detail(&report, "sampling.thinking_budget"),
-            vec!["model rejects thinking.type enabled"],
-            "{model} must drop thinking_budget, got {report:?}"
-        );
-    }
-    for model in [
-        "claude-haiku-4-5",
-        "claude-haiku-4-5-20251001",
-        "claude-haiku-50",
-    ] {
-        let (body, _) = encode_messages_model(
-            model,
-            IrSampling::patch(|s| {
-                s.thinking_budget = Some(2048);
-            }),
-        );
-        assert_eq!(
-            body.get("thinking"),
-            Some(&serde_json::json!({
-                "type": "enabled",
-                "budget_tokens": 2048
-            })),
-            "{model} must keep an enabled budget, got {body}"
-        );
-    }
-    let (disabled, _) = encode_messages_model(
-        "claude-haiku-5-5",
-        IrSampling::patch(|s| {
-            s.include_thoughts = Some(false);
-        }),
-    );
-    assert_eq!(
-        disabled.pointer("/thinking/type").and_then(Value::as_str),
-        Some("disabled"),
-        "haiku 5.5 must still write type disabled, got {disabled}"
-    );
-}
-
-#[test]
-fn messages_opus_4_6_and_sonnet_4_6_send_adaptive_thinking() {
-    for model in [
-        "claude-opus-4-6",
-        "claude-sonnet-4-6",
-        "sxs-claude-opus-4-6",
-        "sxs-claude-sonnet-4-6",
-        "claude-opus-4-6-20260101",
-        "claude-sonnet-4-6-20260101",
-    ] {
-        let (body, report) = encode_messages_model(
-            model,
-            IrSampling::patch(|s| {
-                s.include_thoughts = Some(true);
-                s.max_reasoning_tokens = Some(2048);
-                s.reasoning_effort = Some("high".into());
-            }),
-        );
-        assert_eq!(
-            body.get("thinking"),
-            Some(&serde_json::json!({"type": "adaptive"})),
-            "{model} must send adaptive with no budget, got {body}"
-        );
-        assert!(
-            body.pointer("/thinking/budget_tokens").is_none(),
-            "{model} must not write budget_tokens, got {body}"
-        );
-        assert_eq!(
-            body.pointer("/output_config/effort")
-                .and_then(Value::as_str),
-            Some("high"),
-            "{model} must keep effort beside adaptive thinking, got {body}"
-        );
-        assert_eq!(
-            loss_detail(&report, "sampling.max_reasoning_tokens"),
-            vec!["model should use adaptive thinking"],
-            "{model} must not use the rejection loss, got {report:?}"
-        );
-        assert!(
-            report
-                .events
-                .iter()
-                .all(|event| event.detail != "model rejects thinking.type enabled"),
-            "{model} must not say the budget is rejected, got {report:?}"
-        );
-        assert_eq!(
-            body.get("max_tokens"),
-            Some(&serde_json::json!(4096)),
-            "{model} must not raise max_tokens from a dropped budget, got {body}"
-        );
-    }
-    let (thoughts_only, _) = encode_messages_model(
-        "claude-opus-4-6",
-        IrSampling::patch(|s| {
-            s.include_thoughts = Some(true);
-        }),
-    );
-    assert_eq!(
-        thoughts_only.get("thinking"),
-        Some(&serde_json::json!({"type": "adaptive"})),
-        "include_thoughts alone must not invent budget_tokens, got {thoughts_only}"
-    );
-    assert!(
-        thoughts_only.pointer("/thinking/budget_tokens").is_none(),
-        "opus 4.6 must not invent 10240, got {thoughts_only}"
-    );
-    for model in ["claude-opus-4-5", "claude-sonnet-4-5", "claude-opus-4-60"] {
-        let (body, report) = encode_messages_model(
-            model,
-            IrSampling::patch(|s| {
-                s.thinking_budget = Some(2048);
-            }),
-        );
-        assert_eq!(
-            body.get("thinking"),
-            Some(&serde_json::json!({
-                "type": "enabled",
-                "budget_tokens": 2048
-            })),
-            "{model} must keep an enabled budget, got {body}"
-        );
-        assert!(
-            loss_detail(&report, "sampling.thinking_budget").is_empty(),
-            "{model} still has a budget slot, got {report:?}"
-        );
-    }
+fn messages_encode_emits_thinking_adaptive_on_opus_4_6_and_sonnet_4_6() {
     for model in ["claude-opus-4-6", "claude-sonnet-4-6"] {
-        let (body, _) = encode_messages_model(
+        let (body, report) = encode_messages_model(
             model,
             IrSampling::patch(|s| {
-                s.include_thoughts = Some(false);
+                s.include_thoughts = Some(true);
+                s.thinking_budget = Some(2048);
+                s.reasoning_effort = Some("high".into());
             }),
         );
         assert_eq!(
-            body.pointer("/thinking/type").and_then(Value::as_str),
-            Some("disabled"),
-            "{model} must still write type disabled, got {body}"
+            body.get("thinking"),
+            Some(&serde_json::json!({"type": "adaptive"})),
+            "{model} must send adaptive with no budget, got {body}"
+        );
+        assert!(
+            body.pointer("/thinking/budget_tokens").is_none(),
+            "{model} must not write budget_tokens, got {body}"
+        );
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("high"),
+            "{model} must keep effort beside adaptive thinking, got {body}"
+        );
+        assert_eq!(
+            loss_detail(&report, "sampling.thinking_budget"),
+            vec!["model should use adaptive thinking"],
+            "{model} must drop the deprecated budget, got {report:?}"
+        );
+        assert_eq!(
+            body.get("max_tokens"),
+            Some(&serde_json::json!(4096)),
+            "{model} must not raise max_tokens from a dropped budget, got {body}"
+        );
+        assert!(
+            report.events.iter().any(|event| {
+                event.path == "sampling.max_tokens"
+                    && event.action == LossAction::Degrade
+                    && event.detail == "messages requires max_tokens"
+            }),
+            "{model} must keep the default max_tokens degrade, got {report:?}"
         );
     }
 }
@@ -11618,6 +11338,11 @@ fn messages_forced_tool_choice_follows_claude_family() {
             true,
         ),
         ("claude-mythos-5-1-20260101", true),
+        ("claude-fable-5", true),
+        ("claude-mythos-5", true),
+        ("claude-fable-5-2", true),
+        ("claude-mythos-5-2", true),
+        ("sxs-claude-fable-5", true),
         ("claude-haiku-4-5", false),
         ("claude-haiku-5-5", false),
         ("claude-opus-5", false),
@@ -11625,8 +11350,8 @@ fn messages_forced_tool_choice_follows_claude_family() {
         ("claude-opus-4-6", false),
         ("claude-sonnet-4-5", false),
         ("claude-sonnet-5", false),
-        ("claude-fable-5", true),
-        ("claude-mythos-5", true),
+        ("claude-fable-50", false),
+        ("myclaude-fable-5", false),
         ("gpt-4o", false),
     ];
     for (model, relax) in cases {
@@ -11670,92 +11395,6 @@ fn messages_forced_tool_choice_follows_claude_family() {
 }
 
 #[test]
-fn messages_fable_5_stem_forces_tool_choice_auto() {
-    for model in [
-        "claude-fable-5",
-        "claude-fable-5-1",
-        "claude-fable-5-2",
-        "claude-mythos-5",
-        "claude-mythos-5-1",
-        "claude-mythos-5-2",
-        "sxs-claude-fable-5",
-        "claude-mythos-5-20260101",
-    ] {
-        let (named, named_report) =
-            messages_tool_choice(model, IrToolChoice::Named("get_weather".into()));
-        assert_eq!(
-            named.pointer("/tool_choice/type").and_then(Value::as_str),
-            Some("auto"),
-            "{model} named must send auto, got {named}"
-        );
-        assert!(
-            named.pointer("/tool_choice/name").is_none(),
-            "{model} must drop the forced name, got {named}"
-        );
-        assert!(
-            model_forces_tool_auto(&named_report),
-            "{model} must degrade tool_choice, got {named_report:?}"
-        );
-        let (required, required_report) = messages_tool_choice(model, IrToolChoice::Required);
-        assert_eq!(
-            required
-                .pointer("/tool_choice/type")
-                .and_then(Value::as_str),
-            Some("auto"),
-            "{model} required must become auto, got {required}"
-        );
-        assert!(
-            model_forces_tool_auto(&required_report),
-            "{model} required must degrade tool_choice, got {required_report:?}"
-        );
-    }
-    let (auto_body, auto_report) = messages_tool_choice("claude-fable-5", IrToolChoice::Auto);
-    assert!(
-        auto_body.get("tool_choice").is_none(),
-        "auto stays omitted, got {auto_body}"
-    );
-    assert!(!model_forces_tool_auto(&auto_report), "{auto_report:?}");
-    let (none_body, none_report) = messages_tool_choice("claude-mythos-5", IrToolChoice::None);
-    assert_eq!(
-        none_body
-            .pointer("/tool_choice/type")
-            .and_then(Value::as_str),
-        Some("none"),
-        "none stays none, got {none_body}"
-    );
-    assert!(!model_forces_tool_auto(&none_report), "{none_report:?}");
-    for model in ["claude-haiku-5-5", "claude-fable-50", "myclaude-fable-5"] {
-        let (body, report) = messages_tool_choice(model, IrToolChoice::Named("get_weather".into()));
-        assert_eq!(
-            body.pointer("/tool_choice/type").and_then(Value::as_str),
-            Some("tool"),
-            "{model} must keep type tool, got {body}"
-        );
-        assert_eq!(
-            body.pointer("/tool_choice/name").and_then(Value::as_str),
-            Some("get_weather"),
-            "{model} must keep the tool name, got {body}"
-        );
-        assert!(
-            !model_forces_tool_auto(&report),
-            "{model} must keep the forced tool, got {report:?}"
-        );
-    }
-    for model in ["claude-opus-5-5", "claude-sonnet-5-5"] {
-        let (body, report) = messages_tool_choice(model, IrToolChoice::Named("get_weather".into()));
-        assert_eq!(
-            body.pointer("/tool_choice/type").and_then(Value::as_str),
-            Some("auto"),
-            "{model} must still send auto, got {body}"
-        );
-        assert!(
-            model_forces_tool_auto(&report),
-            "{model} must still degrade tool_choice, got {report:?}"
-        );
-    }
-}
-
-#[test]
 fn messages_required_tool_on_opus_55_becomes_auto() {
     let (body, report) = messages_tool_choice("claude-opus-5-5", IrToolChoice::Required);
     assert_eq!(
@@ -11771,8 +11410,8 @@ fn messages_prefixed_leaf_follows_forced_tool_family() {
     let families = [
         "claude-opus-5-5",
         "claude-sonnet-5-5",
-        "claude-fable-5-1",
-        "claude-mythos-5-1",
+        "claude-fable-5",
+        "claude-mythos-5",
     ];
     for family in families {
         for model in [family.to_string(), format!("sxs-{family}")] {

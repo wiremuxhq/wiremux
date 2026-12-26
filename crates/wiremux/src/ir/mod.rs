@@ -81,7 +81,8 @@ pub struct IrSampling {
     /// gpt-5.1 and gpt-5.2 unless reasoning effort is none. Responses does
     /// the same for temperature, top_p, and top_logprobs. A hyphen before
     /// those gpt-5 ids is the same rule. gpt-5.1 is not the always-drop
-    /// rule.
+    /// rule. Ids that start with `gpt-5-20` follow the always-drop gpt-5
+    /// sampling rule.
     pub max_tokens: Option<u32>,
     /// Chat omits stop for o3 and o4-mini, including a `-` immediately
     /// before that id on the leaf. `o3-mini` still sends stop, including
@@ -96,8 +97,10 @@ pub struct IrSampling {
     pub cache: IrCache,
     /// Client asked for SSE. Grok TUI always sets this.
     pub stream: Option<bool>,
-    /// Gemini `thinkingConfig.includeThoughts`; Messages `thinking.type`;
-    /// Responses `reasoning.summary` (`auto` when true). Chat Completions drops.
+    /// Gemini `thinkingConfig.includeThoughts`; Messages `thinking.type`
+    /// (`enabled`, `adaptive`, or `disabled`). Fable 5 and Mythos 5 omit
+    /// the object instead of writing `disabled`. Responses
+    /// `reasoning.summary` (`auto` when true). Chat Completions drops.
     pub include_thoughts: Option<bool>,
     /// Gemini `thinkingConfig.thinkingBudget` (decode and encode).
     /// Gemini omits this when it also writes `thinkingLevel`. Gemini 2.x
@@ -108,7 +111,11 @@ pub struct IrSampling {
     /// (`sxs-gemini-2.5-flash`). `gemini-20-flash` is not. A budget
     /// with no level is still written, including on Gemini 3 and 4.
     /// Messages encode emits this as `thinking.budget_tokens` when
-    /// `max_reasoning_tokens` is unset. Messages decode leaves this `None`
+    /// `max_reasoning_tokens` is unset. Opus 4.7, Opus 4.8, Opus 5,
+    /// Sonnet 5, Fable 5, Mythos 5, and Haiku 5.5 omit `budget_tokens`
+    /// and record `model rejects thinking.type enabled`. Opus 4.6 and
+    /// Sonnet 4.6 omit it and record `model should use adaptive thinking`.
+    /// Messages decode leaves this `None`
     /// and writes `budget_tokens` into `max_reasoning_tokens`.
     pub thinking_budget: Option<u32>,
     /// Dialect effort string (`low`, `high`, `xhigh`). Not a host enum.
@@ -123,7 +130,11 @@ pub struct IrSampling {
     ///
     /// Messages decode writes `thinking.budget_tokens` here
     /// (`thinking_budget` stays `None`). Messages encode emits this as
-    /// `thinking.budget_tokens`. Gemini encode emits it as
+    /// `thinking.budget_tokens`. Opus 4.7, Opus 4.8, Opus 5, Sonnet 5,
+    /// Fable 5, Mythos 5, and Haiku 5.5 omit `budget_tokens` and record
+    /// `model rejects thinking.type enabled`. Opus 4.6 and Sonnet 4.6
+    /// omit it and record `model should use adaptive thinking`.
+    /// Gemini encode emits it as
     /// `thinkingConfig.thinkingBudget` when `thinking_budget` is unset
     /// and no `thinkingLevel` is written. Gemini 2.x still uses it as
     /// the budget when a level is also set, including when `-` sits
