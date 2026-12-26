@@ -3,8 +3,8 @@
 How a host application depends on `wiremux` and `wiremux-auth`. This
 repository does not add a host path-dep, wrapper, or request map.
 
-Published crates.io is `0.12.3`. <!-- x-release-please-version -->
-Current tag is `v0.12.3`. <!-- x-release-please-version -->
+Published crates.io is `0.12.4`. <!-- x-release-please-version -->
+Current tag is `v0.12.4`. <!-- x-release-please-version -->
 
 The pins follow the manifest. The registry and the tag stay on the previous release until the release pull merges.
 
@@ -91,12 +91,12 @@ Pin `wiremux-auth` first, then maps at the adapter boundary.
    host SigV4 Bedrock signing may stay in the host.
 
 crates.io is the attach path for published hosts. Pin the current
-published tag `v0.12.3` until the next cut: <!-- x-release-please-version -->
+published tag `v0.12.4` until the next cut: <!-- x-release-please-version -->
 
 ```toml
 [dependencies]
-wiremux-auth = "0.12.3" # x-release-please-version
-wiremux = { version = "0.12.3", default-features = false } # x-release-please-version
+wiremux-auth = "0.12.4" # x-release-please-version
+wiremux = { version = "0.12.4", default-features = false } # x-release-please-version
 ```
 
 `default-features = false` is maps plus re-exported profile types.
@@ -645,6 +645,6 @@ it with `.`. Locked by
 
 ## Pin
 
-Published hosts pin crates.io `0.12.3`. <!-- x-release-please-version -->
-Matching tag is `v0.12.3`. <!-- x-release-please-version -->
-Published hosts stay on `0.12.3` until they choose a later crates.io cut. <!-- x-release-please-version -->
+Published hosts pin crates.io `0.12.4`. <!-- x-release-please-version -->
+Matching tag is `v0.12.4`. <!-- x-release-please-version -->
+Published hosts stay on `0.12.4` until they choose a later crates.io cut. <!-- x-release-please-version -->

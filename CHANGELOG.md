@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.4](https://github.com/wiremuxhq/wiremux/compare/v0.12.3...v0.12.4) (2026-12-25)
+
+
+### Bug Fixes
+
+* close Responses instructions when a kept part breakpoint is encoded ([#852](https://github.com/wiremuxhq/wiremux/issues/852)) ([751df6f](https://github.com/wiremuxhq/wiremux/commit/751df6f627b59f6b72a13cb711a695abf4bf46a3)), refs [#851](https://github.com/wiremuxhq/wiremux/issues/851)
+* mark the first Messages system block on short retention ([#855](https://github.com/wiremuxhq/wiremux/issues/855)) ([23d5b13](https://github.com/wiremuxhq/wiremux/commit/23d5b1347f0e0c8f6cd14a48e59caa52c4ea5cf6)), refs [#854](https://github.com/wiremuxhq/wiremux/issues/854)
+
 ## [0.12.3](https://github.com/wiremuxhq/wiremux/compare/v0.12.2...v0.12.3) (2026-12-25)
 
 
