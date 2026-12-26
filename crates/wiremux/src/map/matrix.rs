@@ -1,0 +1,2274 @@
+//! Private model-id encode policy.
+//!
+//! An id with no contract row keeps the default encode. Gap rows record
+//! a future contract and are not live policy.
+
+/// One matcher. Columns this matcher does not own stay `None`.
+/// `None` means this row does not speak, not "force the default".
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MatrixRow {
+    pub stem: &'static str,
+    /// Doc and probe columns are read by tests, not by encode.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub doc_name: &'static str,
+    /// Sort key for CONSUME prose. Lower comes first.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub doc_order: u8,
+    /// When false, `doc_name` is omitted from the CONSUME thinking sentence.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub consume: bool,
+    pub norm: IdNorm,
+    pub kind: MatchKind,
+    pub messages: MessagesColumns,
+    pub chat_stop: Option<ChatStop>,
+    pub gpt5_sampling: Option<Gpt5Sampling>,
+    pub chat_max_tokens: Option<ChatMaxTokens>,
+    pub gemini_thinking: Option<GeminiThinking>,
+    pub status: RowStatus,
+    /// Closed issues this row records. Not looked up on GitHub.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub tracks: &'static [u32],
+    /// Ids the encode test must hit besides the generated probes.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub extra_probes: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MessagesColumns {
+    pub requested: Option<RequestedThinking>,
+    pub disabled: Option<DisabledThinking>,
+    pub tool: Option<ToolChoicePolicy>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RequestedThinking {
+    /// `{"type":"enabled","budget_tokens":N}`. Default when no row speaks.
+    EnabledBudget,
+    /// `{"type":"adaptive"}`, no `budget_tokens`.
+    /// Loss detail [`MODEL_REJECTS_ENABLED_THINKING`].
+    AdaptiveRejectManual,
+    /// Same JSON as [`RequestedThinking::AdaptiveRejectManual`].
+    /// Loss detail [`MODEL_SHOULD_USE_ADAPTIVE_THINKING`] only.
+    AdaptiveDeprecatedBudget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisabledThinking {
+    /// `{"type":"disabled"}`. Drop effort with `thinking disabled`.
+    WriteDisabled,
+    /// No `thinking` key. Drop `sampling.include_thoughts` with
+    /// [`MODEL_REJECTS_DISABLED_THINKING`]. Keep `output_config.effort`.
+    Omit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolChoicePolicy {
+    Keep,
+    /// `tool` and `any` become `auto`. Name removed.
+    /// Degrade detail [`MODEL_FORCES_TOOL_CHOICE_AUTO`].
+    ForceAuto,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatStop {
+    Send,
+    Drop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gpt5Sampling {
+    Allow,
+    Always,
+    UnlessEffortNone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatMaxTokens {
+    Classic,
+    MaxCompletion,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GeminiThinking {
+    BudgetNotLevel,
+    LevelDropsBudget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowStatus {
+    Contract,
+    /// `issue` is a wiremuxhq/wiremux issue number. Zero fails the test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Gap {
+        #[cfg_attr(not(test), allow(dead_code))]
+        issue: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IdNorm {
+    /// `messages_model_stem`: `/` leaf, lower, one `anthropic.`, cut at `@`.
+    Messages,
+    /// `openai_model_leaf` plus ASCII lower. No `anthropic.` strip. No `@` cut.
+    OpenAiLeaf,
+    /// OpenAI leaf, trim, cut at `:`, ASCII lower. Then the generation test.
+    GeminiLeaf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MatchKind {
+    /// `id == stem`, or `id` starts with `stem` + `-`.
+    HyphenFamily,
+    /// `id == stem` only. Bare `gpt-5`. Not a prefix.
+    Exact,
+    /// `id.starts_with(prefix)`. `gpt-5-20` and max-completion `gpt-5`.
+    RawPrefix { prefix: &'static str },
+    /// Hyphen family `stem`, then exclude `id.starts_with(except)`.
+    /// Chat stop for `o3` / `o3-mini`: `except` is `o3-mini`.
+    HyphenFamilyExcept { except: &'static str },
+    /// Digits after `gemini-` are exactly `digits`.
+    GeminiGeneration { digits: &'static str },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MessagesPolicy {
+    pub requested: RequestedThinking,
+    pub disabled: DisabledThinking,
+    pub tool: ToolChoicePolicy,
+}
+
+pub(crate) const MODEL_REJECTS_ENABLED_THINKING: &str = "model rejects thinking.type enabled";
+pub(crate) const MODEL_SHOULD_USE_ADAPTIVE_THINKING: &str = "model should use adaptive thinking";
+pub(crate) const MODEL_REJECTS_DISABLED_THINKING: &str = "model rejects thinking.type disabled";
+pub(crate) const MODEL_FORCES_TOOL_CHOICE_AUTO: &str = "model forces tool_choice auto";
+
+pub(crate) const GEMINI_THINKING_LEVELS: &[&str] = &["low", "medium", "high", "minimal", "xhigh"];
+
+#[cfg(test)]
+pub(crate) const NOT_MODEL_GATES: &[&str] = &[
+    "Converse thoughtSignature has no Converse slot (#848). No IR field.",
+    "Responses cache breakpoints (#841, #851) are not model-id gates.",
+    "Messages short retention (#854) is not a model-id gate.",
+];
+
+#[cfg(test)]
+pub(crate) const NON_MATCHES: &[&str] = &[
+    "claude-fable-50",
+    "myclaude-fable-5",
+    "claude-mythos-preview",
+    "claude-opus-4-70",
+    "sxs-claude-opus-4-70",
+    "myclaude-opus-4-7",
+    "claude-opus-4-60",
+    "claude-opus-4-5",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+    "claude-haiku-4-5-20251001",
+    "claude-haiku-50",
+    "claude-haiku-5",
+    "claude-haiku-5-50",
+];
+
+fn messages_model_stem(model: &str) -> String {
+    let segment = model.rsplit('/').next().unwrap_or(model).trim();
+    let mut id = segment.to_ascii_lowercase();
+    if let Some(rest) = anthropic_provider_rest(&id) {
+        id = rest.to_string();
+    }
+    if let Some((stem, _)) = id.split_once('@') {
+        id = stem.trim().to_string();
+    }
+    id
+}
+
+/// One `anthropic.` provider marker, or one region label in front of it.
+fn anthropic_provider_rest(id: &str) -> Option<&str> {
+    let (prefix, rest) = id.split_once("anthropic.")?;
+    if prefix.is_empty() {
+        return Some(rest);
+    }
+    let region = prefix.strip_suffix('.')?;
+    if region.is_empty() || region.contains('.') {
+        return None;
+    }
+    Some(rest)
+}
+
+fn normalize(norm: IdNorm, model: &str) -> String {
+    match norm {
+        IdNorm::Messages => messages_model_stem(model),
+        IdNorm::OpenAiLeaf => super::openai_model_leaf(model).to_ascii_lowercase(),
+        IdNorm::GeminiLeaf => {
+            let leaf = super::openai_model_leaf(model).trim();
+            let cut = leaf.split(':').next().unwrap_or(leaf);
+            cut.to_ascii_lowercase()
+        }
+    }
+}
+
+fn hyphen_family(id: &str, stem: &str) -> bool {
+    id == stem
+        || id
+            .strip_prefix(stem)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
+fn gemini_generation_is(id: &str, digits: &str) -> bool {
+    let Some(rest) = id.strip_prefix("gemini-") else {
+        return false;
+    };
+    let got_len = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if got_len == 0 {
+        return false;
+    }
+    let (got, after) = rest.split_at(got_len);
+    let generation = after.is_empty() || after.starts_with('-') || after.starts_with('.');
+    generation && got == digits
+}
+
+fn kind_matches(kind: MatchKind, stem: &str, id: &str) -> bool {
+    match kind {
+        MatchKind::HyphenFamily => hyphen_family(id, stem),
+        MatchKind::Exact => id == stem,
+        MatchKind::RawPrefix { prefix } => id.starts_with(prefix),
+        MatchKind::HyphenFamilyExcept { except } => {
+            hyphen_family(id, stem) && !id.starts_with(except)
+        }
+        MatchKind::GeminiGeneration { digits } => gemini_generation_is(id, digits),
+    }
+}
+
+fn row_matches(row: &MatrixRow, model: &str) -> bool {
+    let id = normalize(row.norm, model);
+    super::model_id_matches_at_hyphen_boundary(&id, |candidate| {
+        kind_matches(row.kind, row.stem, candidate)
+    })
+}
+
+fn resolve<T, F>(rows: &[MatrixRow], model: &str, pick: F) -> Option<T>
+where
+    T: Copy + PartialEq,
+    F: Fn(&MatrixRow) -> Option<T>,
+{
+    let mut best_len = 0;
+    let mut best: Option<T> = None;
+    let mut tie = false;
+    for row in rows {
+        if matches!(row.status, RowStatus::Gap { .. }) {
+            continue;
+        }
+        let Some(value) = pick(row) else {
+            continue;
+        };
+        if !row_matches(row, model) {
+            continue;
+        }
+        let len = row.stem.len();
+        if best.is_none() || len > best_len {
+            best = Some(value);
+            best_len = len;
+            tie = false;
+        } else if len == best_len && best != Some(value) {
+            // Same-length disagreement is not a shipped row. Keep the
+            // earlier contract row so a request still encodes.
+            tie = true;
+        }
+    }
+    debug_assert!(!tie, "matrix contract rows tie on stem length");
+    best
+}
+
+pub(crate) fn messages_policy(model: &str) -> MessagesPolicy {
+    messages_policy_from(MATRIX, model)
+}
+
+pub(crate) fn messages_policy_from(rows: &[MatrixRow], model: &str) -> MessagesPolicy {
+    MessagesPolicy {
+        requested: resolve(rows, model, |row| row.messages.requested)
+            .unwrap_or(RequestedThinking::EnabledBudget),
+        disabled: resolve(rows, model, |row| row.messages.disabled)
+            .unwrap_or(DisabledThinking::WriteDisabled),
+        tool: resolve(rows, model, |row| row.messages.tool).unwrap_or(ToolChoicePolicy::Keep),
+    }
+}
+
+pub(crate) fn chat_stop_from_rows(rows: &[MatrixRow], model: &str) -> ChatStop {
+    resolve(rows, model, |row| row.chat_stop).unwrap_or(ChatStop::Send)
+}
+
+/// Chat Completions reference: stop is not supported on o3 and o4-mini.
+///
+/// The leaf test also applies to a suffix that starts after `-`.
+/// `o3-mini` is not in this drop, including `sxs-o3-mini`.
+pub(crate) fn chat_stop_unsupported(model: &str) -> bool {
+    chat_stop_from_rows(MATRIX, model) == ChatStop::Drop
+}
+
+pub(crate) fn gpt5_sampling_from_rows(rows: &[MatrixRow], model: &str) -> Gpt5Sampling {
+    resolve(rows, model, |row| row.gpt5_sampling).unwrap_or(Gpt5Sampling::Allow)
+}
+
+/// Older gpt-5, gpt-5-mini, and gpt-5-nano always reject temperature,
+/// top_p, and logprobs. gpt-5.1 and gpt-5.2 reject them only when
+/// reasoning effort is set to something other than none.
+///
+/// The leaf test also applies to a suffix that starts after `-`.
+pub(crate) fn gpt5_sampling_params_rejected(model: &str, effort: Option<&str>) -> bool {
+    match gpt5_sampling_from_rows(MATRIX, model) {
+        Gpt5Sampling::Allow => false,
+        Gpt5Sampling::Always => true,
+        Gpt5Sampling::UnlessEffortNone => {
+            match effort.map(str::trim).filter(|text| !text.is_empty()) {
+                Some(text) => !text.eq_ignore_ascii_case("none"),
+                None => false,
+            }
+        }
+    }
+}
+
+pub(crate) fn chat_max_tokens_from_rows(rows: &[MatrixRow], model: &str) -> ChatMaxTokens {
+    resolve(rows, model, |row| row.chat_max_tokens).unwrap_or(ChatMaxTokens::Classic)
+}
+
+pub(crate) fn chat_uses_max_completion_tokens(model: &str) -> bool {
+    chat_max_tokens_from_rows(MATRIX, model) == ChatMaxTokens::MaxCompletion
+}
+
+pub(crate) fn gemini_budget_only_from_rows(rows: &[MatrixRow], model: &str) -> bool {
+    resolve(rows, model, |row| row.gemini_thinking).unwrap_or(GeminiThinking::LevelDropsBudget)
+        == GeminiThinking::BudgetNotLevel
+}
+
+pub(crate) fn gemini_thinking_budget_only(model: &str) -> bool {
+    gemini_budget_only_from_rows(MATRIX, model)
+}
+
+const fn messages_row(
+    stem: &'static str,
+    doc_name: &'static str,
+    doc_order: u8,
+    consume: bool,
+    requested: RequestedThinking,
+    disabled: DisabledThinking,
+    tool: ToolChoicePolicy,
+) -> MatrixRow {
+    MatrixRow {
+        stem,
+        doc_name,
+        doc_order,
+        consume,
+        norm: IdNorm::Messages,
+        kind: MatchKind::HyphenFamily,
+        messages: MessagesColumns {
+            requested: Some(requested),
+            disabled: Some(disabled),
+            tool: Some(tool),
+        },
+        chat_stop: None,
+        gpt5_sampling: None,
+        chat_max_tokens: None,
+        gemini_thinking: None,
+        status: RowStatus::Contract,
+        tracks: &[],
+        extra_probes: &[],
+    }
+}
+
+const fn tracked(mut row: MatrixRow, tracks: &'static [u32]) -> MatrixRow {
+    row.tracks = tracks;
+    row
+}
+
+const fn probed(mut row: MatrixRow, extra_probes: &'static [&'static str]) -> MatrixRow {
+    row.extra_probes = extra_probes;
+    row
+}
+
+const fn openai_row(
+    stem: &'static str,
+    kind: MatchKind,
+    chat_stop: Option<ChatStop>,
+    gpt5_sampling: Option<Gpt5Sampling>,
+    chat_max_tokens: Option<ChatMaxTokens>,
+    tracks: &'static [u32],
+) -> MatrixRow {
+    MatrixRow {
+        stem,
+        doc_name: stem,
+        doc_order: 0,
+        consume: false,
+        norm: IdNorm::OpenAiLeaf,
+        kind,
+        messages: MessagesColumns {
+            requested: None,
+            disabled: None,
+            tool: None,
+        },
+        chat_stop,
+        gpt5_sampling,
+        chat_max_tokens,
+        gemini_thinking: None,
+        status: RowStatus::Contract,
+        tracks,
+        extra_probes: &[],
+    }
+}
+
+const fn gemini_budget_row(tracks: &'static [u32]) -> MatrixRow {
+    MatrixRow {
+        stem: "gemini-2",
+        doc_name: "gemini-2",
+        doc_order: 0,
+        consume: false,
+        norm: IdNorm::GeminiLeaf,
+        kind: MatchKind::GeminiGeneration { digits: "2" },
+        messages: MessagesColumns {
+            requested: None,
+            disabled: None,
+            tool: None,
+        },
+        chat_stop: None,
+        gpt5_sampling: None,
+        chat_max_tokens: None,
+        gemini_thinking: Some(GeminiThinking::BudgetNotLevel),
+        status: RowStatus::Contract,
+        tracks,
+        extra_probes: &[],
+    }
+}
+
+const MATRIX: &[MatrixRow] = &[
+    probed(
+        tracked(
+            messages_row(
+                "claude-opus-4-7",
+                "Opus 4.7",
+                1,
+                true,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::WriteDisabled,
+                ToolChoicePolicy::Keep,
+            ),
+            &[823],
+        ),
+        &["sxs-claude-opus-4-7-20260101"],
+    ),
+    tracked(
+        messages_row(
+            "claude-opus-4-8",
+            "Opus 4.8",
+            2,
+            true,
+            RequestedThinking::AdaptiveRejectManual,
+            DisabledThinking::WriteDisabled,
+            ToolChoicePolicy::Keep,
+        ),
+        &[823],
+    ),
+    tracked(
+        messages_row(
+            "claude-opus-5",
+            "Opus 5",
+            3,
+            true,
+            RequestedThinking::AdaptiveRejectManual,
+            DisabledThinking::WriteDisabled,
+            ToolChoicePolicy::Keep,
+        ),
+        &[823],
+    ),
+    tracked(
+        messages_row(
+            "claude-sonnet-5",
+            "Sonnet 5",
+            4,
+            true,
+            RequestedThinking::AdaptiveRejectManual,
+            DisabledThinking::WriteDisabled,
+            ToolChoicePolicy::Keep,
+        ),
+        &[823],
+    ),
+    probed(
+        tracked(
+            messages_row(
+                "claude-fable-5",
+                "Fable 5",
+                5,
+                true,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::Omit,
+                ToolChoicePolicy::ForceAuto,
+            ),
+            &[856],
+        ),
+        &[
+            "claude-fable-5-1",
+            "claude-fable-5-2",
+            "sxs-claude-fable-5-1",
+            "publishers/anthropic/models/claude-fable-5-1@20260101",
+            "CLAUDE-FABLE-5",
+        ],
+    ),
+    probed(
+        tracked(
+            messages_row(
+                "claude-mythos-5",
+                "Mythos 5",
+                6,
+                true,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::Omit,
+                ToolChoicePolicy::ForceAuto,
+            ),
+            &[856],
+        ),
+        &[
+            "claude-mythos-5-1",
+            "claude-mythos-5-2",
+            "claude-mythos-5-1-20260101",
+        ],
+    ),
+    tracked(
+        messages_row(
+            "claude-haiku-5-5",
+            "Haiku 5.5",
+            7,
+            true,
+            RequestedThinking::AdaptiveRejectManual,
+            DisabledThinking::WriteDisabled,
+            ToolChoicePolicy::Keep,
+        ),
+        &[857],
+    ),
+    tracked(
+        messages_row(
+            "claude-opus-4-6",
+            "Opus 4.6",
+            8,
+            true,
+            RequestedThinking::AdaptiveDeprecatedBudget,
+            DisabledThinking::WriteDisabled,
+            ToolChoicePolicy::Keep,
+        ),
+        &[858],
+    ),
+    tracked(
+        messages_row(
+            "claude-sonnet-4-6",
+            "Sonnet 4.6",
+            9,
+            true,
+            RequestedThinking::AdaptiveDeprecatedBudget,
+            DisabledThinking::WriteDisabled,
+            ToolChoicePolicy::Keep,
+        ),
+        &[858],
+    ),
+    probed(
+        tracked(
+            messages_row(
+                "claude-opus-5-5",
+                "Opus 5.5",
+                10,
+                false,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::WriteDisabled,
+                ToolChoicePolicy::ForceAuto,
+            ),
+            &[823],
+        ),
+        &["CLAUDE-OPUS-5-5", "claude-opus-5-5@20260101"],
+    ),
+    probed(
+        tracked(
+            messages_row(
+                "claude-sonnet-5-5",
+                "Sonnet 5.5",
+                11,
+                false,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::WriteDisabled,
+                ToolChoicePolicy::ForceAuto,
+            ),
+            &[823],
+        ),
+        &["us.anthropic.claude-sonnet-5-5-v1:0"],
+    ),
+    openai_row(
+        "o3",
+        MatchKind::HyphenFamilyExcept { except: "o3-mini" },
+        Some(ChatStop::Drop),
+        None,
+        None,
+        &[823],
+    ),
+    openai_row(
+        "o4-mini",
+        MatchKind::HyphenFamily,
+        Some(ChatStop::Drop),
+        None,
+        None,
+        &[823],
+    ),
+    openai_row(
+        "o1",
+        MatchKind::HyphenFamily,
+        None,
+        None,
+        Some(ChatMaxTokens::MaxCompletion),
+        &[],
+    ),
+    openai_row(
+        "o3",
+        MatchKind::HyphenFamily,
+        None,
+        None,
+        Some(ChatMaxTokens::MaxCompletion),
+        &[],
+    ),
+    openai_row(
+        "o4",
+        MatchKind::HyphenFamily,
+        None,
+        None,
+        Some(ChatMaxTokens::MaxCompletion),
+        &[],
+    ),
+    openai_row(
+        "gpt-5",
+        MatchKind::RawPrefix { prefix: "gpt-5" },
+        None,
+        None,
+        Some(ChatMaxTokens::MaxCompletion),
+        &[],
+    ),
+    openai_row(
+        "gpt-5",
+        MatchKind::Exact,
+        None,
+        Some(Gpt5Sampling::Always),
+        None,
+        &[823],
+    ),
+    openai_row(
+        "gpt-5-20",
+        MatchKind::RawPrefix { prefix: "gpt-5-20" },
+        None,
+        Some(Gpt5Sampling::Always),
+        None,
+        &[],
+    ),
+    openai_row(
+        "gpt-5-mini",
+        MatchKind::HyphenFamily,
+        None,
+        Some(Gpt5Sampling::Always),
+        None,
+        &[],
+    ),
+    openai_row(
+        "gpt-5-nano",
+        MatchKind::HyphenFamily,
+        None,
+        Some(Gpt5Sampling::Always),
+        None,
+        &[],
+    ),
+    openai_row(
+        "gpt-5.1",
+        MatchKind::HyphenFamily,
+        None,
+        Some(Gpt5Sampling::UnlessEffortNone),
+        None,
+        &[823],
+    ),
+    openai_row(
+        "gpt-5.2",
+        MatchKind::HyphenFamily,
+        None,
+        Some(Gpt5Sampling::UnlessEffortNone),
+        None,
+        &[],
+    ),
+    gemini_budget_row(&[811, 823]),
+];
+
+#[cfg(test)]
+fn english_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        _ => {
+            let (last, rest) = names.split_last().expect("at least one name");
+            format!("{}, and {last}", rest.join(", "))
+        }
+    }
+}
+
+#[cfg(test)]
+fn consume_doc_names(pred: impl Fn(&MatrixRow) -> bool) -> Vec<String> {
+    let mut rows: Vec<&MatrixRow> = MATRIX
+        .iter()
+        .filter(|row| row.consume && pred(row))
+        .collect();
+    rows.sort_by_key(|row| row.doc_order);
+    rows.iter().map(|row| row.doc_name.to_string()).collect()
+}
+
+#[cfg(test)]
+fn consume_max_reasoning_tokens_cell() -> String {
+    let reject = english_list(&consume_doc_names(|row| {
+        row.messages.requested == Some(RequestedThinking::AdaptiveRejectManual)
+    }));
+    let deprecated = english_list(&consume_doc_names(|row| {
+        row.messages.requested == Some(RequestedThinking::AdaptiveDeprecatedBudget)
+    }));
+    let omit = english_list(&consume_doc_names(|row| {
+        row.messages.disabled == Some(DisabledThinking::Omit)
+    }));
+    let still_disabled = english_list(&consume_doc_names(|row| {
+        row.messages.disabled == Some(DisabledThinking::WriteDisabled)
+    }));
+    format!(
+        "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). {reject} write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `{MODEL_REJECTS_ENABLED_THINKING}`. Opus 5.5 and Sonnet 5.5 follow Opus 5 and Sonnet 5 for that thinking object. {deprecated} also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `{MODEL_SHOULD_USE_ADAPTIVE_THINKING}`, not `{MODEL_REJECTS_ENABLED_THINKING}`. {omit} omit `thinking` when `include_thoughts` is false. The loss detail is `{MODEL_REJECTS_DISABLED_THINKING}`. {still_disabled} still write `thinking.type` disabled. A suffix that starts with `-` is the same family, including a date and the ids `claude-fable-5-1`, `claude-fable-5-2`, `claude-mythos-5-1`, and `claude-mythos-5-2`. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5."
+    )
+}
+
+#[cfg(test)]
+fn consume_include_thoughts_cell() -> String {
+    let omit = english_list(&consume_doc_names(|row| {
+        row.messages.disabled == Some(DisabledThinking::Omit)
+    }));
+    format!(
+        "`thinking.type` is `enabled`, `adaptive`, or `disabled`. {omit} omit the object instead of writing `disabled` (`{MODEL_REJECTS_DISABLED_THINKING}`)."
+    )
+}
+
+#[cfg(test)]
+fn consume_reasoning_effort_cell() -> String {
+    let omit = english_list(&consume_doc_names(|row| {
+        row.messages.disabled == Some(DisabledThinking::Omit)
+    }));
+    format!(
+        "`output_config.effort` when the trimmed string is non-empty. It is left unset when `include_thoughts` is false and the body writes `thinking.type` disabled. {omit} still write `output_config.effort` when `include_thoughts` is false, because they omit `thinking` instead."
+    )
+}
+
+#[cfg(test)]
+fn label_or<'a, T>(value: Option<T>, label: fn(T) -> &'a str) -> &'a str {
+    value.map(label).unwrap_or("")
+}
+
+#[cfg(test)]
+fn render_model_matrix_markdown() -> String {
+    let mut lines = vec![
+        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Chat stop | GPT-5 sampling | Gemini thinking | Chat max tokens | Status | Tracks |".to_string(),
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
+    ];
+    for row in MATRIX {
+        let tracks = row
+            .tracks
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            row.stem,
+            norm_label(row.norm),
+            match_label(row.kind),
+            label_or(row.messages.requested, requested_label),
+            label_or(row.messages.disabled, disabled_label),
+            label_or(row.messages.tool, tool_label),
+            label_or(row.chat_stop, stop_label),
+            label_or(row.gpt5_sampling, sampling_label),
+            label_or(row.gemini_thinking, gemini_label),
+            label_or(row.chat_max_tokens, max_label),
+            status_label(row.status),
+            tracks,
+        ));
+    }
+    lines.push(String::new());
+    lines.push("## Negative ids".to_string());
+    lines.push(String::new());
+    for id in NON_MATCHES {
+        lines.push(format!("- `{id}`"));
+    }
+    lines.push(String::new());
+    lines.push("## Not model gates".to_string());
+    lines.push(String::new());
+    for gate in NOT_MODEL_GATES {
+        lines.push(format!("- {gate}"));
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+fn norm_label(norm: IdNorm) -> &'static str {
+    match norm {
+        IdNorm::Messages => "messages",
+        IdNorm::OpenAiLeaf => "openai leaf",
+        IdNorm::GeminiLeaf => "gemini leaf",
+    }
+}
+
+#[cfg(test)]
+fn match_label(kind: MatchKind) -> String {
+    match kind {
+        MatchKind::HyphenFamily => "hyphen family".to_string(),
+        MatchKind::Exact => "exact".to_string(),
+        MatchKind::RawPrefix { prefix } => format!("prefix `{prefix}`"),
+        MatchKind::HyphenFamilyExcept { except } => format!("hyphen family except `{except}`"),
+        MatchKind::GeminiGeneration { digits } => format!("generation `{digits}`"),
+    }
+}
+
+#[cfg(test)]
+fn requested_label(value: RequestedThinking) -> &'static str {
+    match value {
+        RequestedThinking::EnabledBudget => "enabled budget",
+        RequestedThinking::AdaptiveRejectManual => "adaptive, reject manual",
+        RequestedThinking::AdaptiveDeprecatedBudget => "adaptive, deprecated budget",
+    }
+}
+
+#[cfg(test)]
+fn disabled_label(value: DisabledThinking) -> &'static str {
+    match value {
+        DisabledThinking::WriteDisabled => "write disabled",
+        DisabledThinking::Omit => "omit",
+    }
+}
+
+#[cfg(test)]
+fn tool_label(value: ToolChoicePolicy) -> &'static str {
+    match value {
+        ToolChoicePolicy::Keep => "keep",
+        ToolChoicePolicy::ForceAuto => "force auto",
+    }
+}
+
+#[cfg(test)]
+fn stop_label(value: ChatStop) -> &'static str {
+    match value {
+        ChatStop::Send => "send",
+        ChatStop::Drop => "drop",
+    }
+}
+
+#[cfg(test)]
+fn sampling_label(value: Gpt5Sampling) -> &'static str {
+    match value {
+        Gpt5Sampling::Allow => "allow",
+        Gpt5Sampling::Always => "always",
+        Gpt5Sampling::UnlessEffortNone => "unless effort none",
+    }
+}
+
+#[cfg(test)]
+fn gemini_label(value: GeminiThinking) -> &'static str {
+    match value {
+        GeminiThinking::BudgetNotLevel => "budget not level",
+        GeminiThinking::LevelDropsBudget => "level drops budget",
+    }
+}
+
+#[cfg(test)]
+fn max_label(value: ChatMaxTokens) -> &'static str {
+    match value {
+        ChatMaxTokens::Classic => "classic",
+        ChatMaxTokens::MaxCompletion => "max completion",
+    }
+}
+
+#[cfg(test)]
+fn status_label(status: RowStatus) -> &'static str {
+    match status {
+        RowStatus::Contract => "contract",
+        RowStatus::Gap { .. } => "gap",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ChatStop, DisabledThinking, Gpt5Sampling, IdNorm, MATRIX, MODEL_FORCES_TOOL_CHOICE_AUTO,
+        MODEL_REJECTS_DISABLED_THINKING, MODEL_REJECTS_ENABLED_THINKING,
+        MODEL_SHOULD_USE_ADAPTIVE_THINKING, MatchKind, MatrixRow, MessagesColumns, MessagesPolicy,
+        NON_MATCHES, RequestedThinking, RowStatus, ToolChoicePolicy,
+    };
+    use crate::{
+        IrItem, IrPart, IrRequest, IrSampling, IrToolChoice, LossAction, LossReport, Wire,
+    };
+    use serde_json::{Value, json};
+
+    fn encode_on(wire: Wire, model: &str, sampling: IrSampling) -> (Value, LossReport) {
+        let ir = IrRequest::new(
+            model,
+            vec![IrItem::User {
+                parts: vec![IrPart::Text("hi".into())],
+            }],
+        )
+        .with_sampling(sampling);
+        let profile = crate::parse_profile_str(&format!(
+            "schema_version = 1\nid = \"matrix\"\nwire = \"{}\"\n",
+            wire.as_str()
+        ))
+        .expect("profile");
+        let (bytes, report) = crate::encode(wire, &ir, &profile).expect("encode");
+        (serde_json::from_slice(&bytes).expect("json"), report)
+    }
+
+    fn encode_messages(model: &str, sampling: IrSampling) -> (Value, LossReport) {
+        encode_on(Wire::Messages, model, sampling)
+    }
+
+    fn has_event(report: &LossReport, path: &str, action: LossAction, detail: &str) -> bool {
+        report
+            .events
+            .iter()
+            .any(|event| event.path == path && event.action == action && event.detail == detail)
+    }
+
+    fn assert_event(report: &LossReport, path: &str, action: LossAction, detail: &str) {
+        assert!(
+            has_event(report, path, action, detail),
+            "missing {action:?} {path} {detail} in {report:?}"
+        );
+    }
+
+    fn assert_no_detail(report: &LossReport, detail: &str) {
+        assert!(
+            report.events.iter().all(|event| event.detail != detail),
+            "unexpected detail {detail} in {report:?}"
+        );
+    }
+
+    fn tool_events(report: &LossReport) -> Vec<&crate::LossEvent> {
+        report
+            .events
+            .iter()
+            .filter(|event| event.path == "sampling.tool_choice")
+            .collect()
+    }
+
+    fn near(body: &Value, key: &str, expect: f64) -> bool {
+        body.get(key)
+            .and_then(Value::as_f64)
+            .is_some_and(|value| (value - expect).abs() < 1e-4)
+    }
+
+    fn messages_probes(row: &MatrixRow) -> Vec<String> {
+        let stem = row.stem;
+        let mut probes = vec![
+            stem.to_string(),
+            format!("sxs-{stem}"),
+            format!("anthropic.{stem}"),
+            format!("us.anthropic.{stem}"),
+            format!("{stem}-20260101"),
+            format!("xai/sxs-{stem}"),
+        ];
+        probes.extend(row.extra_probes.iter().map(|probe| (*probe).to_string()));
+        probes
+    }
+
+    fn row_policy(row: &MatrixRow) -> MessagesPolicy {
+        MessagesPolicy {
+            requested: row.messages.requested.expect("requested"),
+            disabled: row.messages.disabled.expect("disabled"),
+            tool: row.messages.tool.expect("tool"),
+        }
+    }
+
+    fn defaults() -> MessagesPolicy {
+        MessagesPolicy {
+            requested: RequestedThinking::EnabledBudget,
+            disabled: DisabledThinking::WriteDisabled,
+            tool: ToolChoicePolicy::Keep,
+        }
+    }
+
+    fn assert_fixture_r(model: &str, policy: MessagesPolicy) {
+        let (body, report) = encode_messages(
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.thinking_budget = Some(2048);
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        assert_event(
+            &report,
+            "sampling.include_thoughts",
+            LossAction::Preserve,
+            "messages thinking",
+        );
+        assert_event(
+            &report,
+            "sampling.reasoning_effort",
+            LossAction::Preserve,
+            "messages output_config.effort",
+        );
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("high"),
+            "{model} {body}"
+        );
+        match policy.requested {
+            RequestedThinking::AdaptiveRejectManual
+            | RequestedThinking::AdaptiveDeprecatedBudget => {
+                let detail = match policy.requested {
+                    RequestedThinking::AdaptiveRejectManual => MODEL_REJECTS_ENABLED_THINKING,
+                    _ => MODEL_SHOULD_USE_ADAPTIVE_THINKING,
+                };
+                let adaptive = json!({"type": "adaptive"});
+                assert_eq!(body.get("thinking"), Some(&adaptive), "{model} {body}");
+                assert!(body.pointer("/thinking/budget_tokens").is_none(), "{model}");
+                assert_event(
+                    &report,
+                    "sampling.thinking_budget",
+                    LossAction::Drop,
+                    detail,
+                );
+                assert_eq!(
+                    body.get("max_tokens").and_then(Value::as_u64),
+                    Some(4096),
+                    "{model} {body}"
+                );
+                assert_event(
+                    &report,
+                    "sampling.max_tokens",
+                    LossAction::Degrade,
+                    "messages requires max_tokens",
+                );
+                assert_no_detail(&report, "raised above thinking.budget_tokens");
+            }
+            RequestedThinking::EnabledBudget => {
+                let enabled = json!({"type": "enabled", "budget_tokens": 2048});
+                assert_eq!(body.get("thinking"), Some(&enabled), "{model} {body}");
+                assert!(
+                    report.events.iter().all(|event| {
+                        !(event.path == "sampling.thinking_budget"
+                            && event.action == LossAction::Drop)
+                    }),
+                    "{model} {report:?}"
+                );
+                assert_event(
+                    &report,
+                    "sampling.thinking_budget",
+                    LossAction::Preserve,
+                    "messages thinking.budget_tokens",
+                );
+                assert_eq!(
+                    body.get("max_tokens").and_then(Value::as_u64),
+                    Some(6144),
+                    "{model} {body}"
+                );
+                assert_event(
+                    &report,
+                    "sampling.max_tokens",
+                    LossAction::Degrade,
+                    "raised above thinking.budget_tokens",
+                );
+            }
+        }
+    }
+
+    fn assert_fixture_d(model: &str, policy: MessagesPolicy) {
+        let (body, report) = encode_messages(
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(false);
+                sampling.thinking_budget = Some(2048);
+                sampling.max_reasoning_tokens = Some(2048);
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        match policy.disabled {
+            DisabledThinking::WriteDisabled => {
+                let disabled = json!({"type": "disabled"});
+                assert_eq!(body.get("thinking"), Some(&disabled), "{model} {body}");
+                assert!(
+                    body.pointer("/output_config/effort").is_none(),
+                    "{model} {body}"
+                );
+                assert_event(
+                    &report,
+                    "sampling.include_thoughts",
+                    LossAction::Preserve,
+                    "messages thinking",
+                );
+                for path in [
+                    "sampling.reasoning_effort",
+                    "sampling.thinking_budget",
+                    "sampling.max_reasoning_tokens",
+                ] {
+                    assert_event(&report, path, LossAction::Drop, "thinking disabled");
+                }
+                assert_no_detail(&report, MODEL_REJECTS_DISABLED_THINKING);
+            }
+            DisabledThinking::Omit => {
+                assert!(body.get("thinking").is_none(), "{model} {body}");
+                assert_eq!(
+                    body.pointer("/output_config/effort")
+                        .and_then(Value::as_str),
+                    Some("high"),
+                    "{model} {body}"
+                );
+                for path in [
+                    "sampling.include_thoughts",
+                    "sampling.thinking_budget",
+                    "sampling.max_reasoning_tokens",
+                ] {
+                    assert_event(
+                        &report,
+                        path,
+                        LossAction::Drop,
+                        MODEL_REJECTS_DISABLED_THINKING,
+                    );
+                }
+                assert_event(
+                    &report,
+                    "sampling.reasoning_effort",
+                    LossAction::Preserve,
+                    "messages output_config.effort",
+                );
+                assert_no_detail(&report, "thinking disabled");
+            }
+        }
+    }
+
+    fn assert_fixture_t(model: &str, policy: MessagesPolicy) {
+        for (choice, kept_type, kept_name) in [
+            (
+                IrToolChoice::Named("get_weather".into()),
+                "tool",
+                Some("get_weather"),
+            ),
+            (IrToolChoice::Required, "any", None),
+        ] {
+            let (body, report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.max_tokens = Some(16);
+                    sampling.tool_choice = choice;
+                }),
+            );
+            let events = tool_events(&report);
+            match policy.tool {
+                ToolChoicePolicy::ForceAuto => {
+                    assert_eq!(
+                        body.pointer("/tool_choice/type").and_then(Value::as_str),
+                        Some("auto"),
+                        "{model} {body}"
+                    );
+                    assert!(body.pointer("/tool_choice/name").is_none(), "{model}");
+                    assert_eq!(events.len(), 1, "{model} {report:?}");
+                    assert_eq!(events[0].action, LossAction::Degrade);
+                    assert_eq!(events[0].detail, MODEL_FORCES_TOOL_CHOICE_AUTO);
+                }
+                ToolChoicePolicy::Keep => {
+                    assert_eq!(
+                        body.pointer("/tool_choice/type").and_then(Value::as_str),
+                        Some(kept_type),
+                        "{model} {body}"
+                    );
+                    assert_eq!(
+                        body.pointer("/tool_choice/name").and_then(Value::as_str),
+                        kept_name,
+                        "{model} {body}"
+                    );
+                    assert!(events.is_empty(), "{model} {report:?}");
+                }
+            }
+        }
+    }
+
+    fn assert_fixture_e(model: &str) {
+        let (body, report) = encode_messages(
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        assert!(body.get("thinking").is_none(), "{model} {body}");
+        assert!(body.pointer("/thinking/budget_tokens").is_none(), "{model}");
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("high"),
+            "{model} {body}"
+        );
+        assert!(
+            report
+                .events
+                .iter()
+                .all(|event| event.path != "sampling.thinking_budget"),
+            "{model} {report:?}"
+        );
+    }
+
+    #[test]
+    fn gap_rows_name_a_nonzero_issue() {
+        for row in MATRIX {
+            if let RowStatus::Gap { issue } = row.status {
+                assert_ne!(issue, 0, "{}", row.stem);
+            }
+        }
+    }
+
+    #[test]
+    fn gap_row_does_not_change_messages_policy() {
+        let gap = MatrixRow {
+            stem: "claude-opus-4-5",
+            doc_name: "Opus 4.5",
+            doc_order: 0,
+            consume: false,
+            norm: IdNorm::Messages,
+            kind: MatchKind::HyphenFamily,
+            messages: MessagesColumns {
+                requested: Some(RequestedThinking::AdaptiveRejectManual),
+                disabled: Some(DisabledThinking::Omit),
+                tool: Some(ToolChoicePolicy::ForceAuto),
+            },
+            chat_stop: None,
+            gpt5_sampling: None,
+            chat_max_tokens: None,
+            gemini_thinking: None,
+            status: RowStatus::Gap { issue: 900 },
+            tracks: &[],
+            extra_probes: &[],
+        };
+        assert_eq!(
+            super::messages_policy_from(&[gap], "claude-opus-4-5"),
+            defaults()
+        );
+        let contract = MatrixRow {
+            status: RowStatus::Contract,
+            ..gap
+        };
+        assert_eq!(
+            super::messages_policy_from(&[contract], "claude-opus-4-5"),
+            MessagesPolicy {
+                requested: RequestedThinking::AdaptiveRejectManual,
+                disabled: DisabledThinking::Omit,
+                tool: ToolChoicePolicy::ForceAuto,
+            }
+        );
+    }
+
+    #[test]
+    fn shipped_rows_track_856_857_858() {
+        for issue in [856, 857, 858] {
+            assert!(
+                MATRIX.iter().any(|row| row.tracks.contains(&issue)),
+                "{issue}"
+            );
+        }
+    }
+
+    #[test]
+    fn messages_rows_set_all_three_columns() {
+        for row in MATRIX {
+            let messages_set = [
+                row.messages.requested.is_some(),
+                row.messages.disabled.is_some(),
+                row.messages.tool.is_some(),
+            ];
+            let other = row.chat_stop.is_some()
+                || row.gpt5_sampling.is_some()
+                || row.chat_max_tokens.is_some()
+                || row.gemini_thinking.is_some();
+            if row.norm == IdNorm::Messages {
+                assert!(messages_set.iter().all(|set| *set), "{}", row.stem);
+                assert!(!other, "{}", row.stem);
+            } else {
+                assert!(messages_set.iter().all(|set| !*set), "{}", row.stem);
+            }
+        }
+    }
+
+    #[test]
+    fn no_duplicate_stems() {
+        let mut seen = std::collections::HashSet::new();
+        for row in MATRIX {
+            let extra = match row.kind {
+                MatchKind::RawPrefix { prefix } => prefix,
+                MatchKind::HyphenFamilyExcept { except } => except,
+                MatchKind::GeminiGeneration { digits } => digits,
+                MatchKind::HyphenFamily | MatchKind::Exact => "",
+            };
+            let key = format!("{:?}:{:?}:{}:{extra}", row.norm, row.kind, row.stem);
+            assert!(seen.insert(key.clone()), "duplicate {key}");
+        }
+    }
+
+    #[test]
+    fn resolve_opus_5_and_opus_5_5() {
+        let opus5 = super::messages_policy("claude-opus-5");
+        let opus55 = super::messages_policy("claude-opus-5-5");
+        assert_eq!(opus5.requested, RequestedThinking::AdaptiveRejectManual);
+        assert_eq!(opus5.disabled, DisabledThinking::WriteDisabled);
+        assert_eq!(opus5.tool, ToolChoicePolicy::Keep);
+        assert_eq!(opus55.requested, opus5.requested);
+        assert_eq!(opus55.disabled, opus5.disabled);
+        assert_eq!(opus55.tool, ToolChoicePolicy::ForceAuto);
+        let sonnet5 = super::messages_policy("claude-sonnet-5");
+        let sonnet55 = super::messages_policy("claude-sonnet-5-5");
+        assert_eq!(sonnet5.tool, ToolChoicePolicy::Keep);
+        assert_eq!(sonnet55.tool, ToolChoicePolicy::ForceAuto);
+        assert_eq!(sonnet55.requested, RequestedThinking::AdaptiveRejectManual);
+        assert_eq!(super::messages_policy("claude-fable-50"), defaults());
+        assert_eq!(super::messages_policy("claude-haiku-5"), defaults());
+    }
+
+    #[test]
+    fn messages_contract_encode_matches_rows() {
+        for row in MATRIX
+            .iter()
+            .filter(|row| row.norm == IdNorm::Messages && matches!(row.status, RowStatus::Contract))
+        {
+            let expected = row_policy(row);
+            for probe in messages_probes(row) {
+                assert_eq!(super::messages_policy(&probe), expected, "{probe}");
+                assert_fixture_r(&probe, expected);
+                assert_fixture_d(&probe, expected);
+                assert_fixture_t(&probe, expected);
+                assert_fixture_e(&probe);
+            }
+        }
+        let (body, report) = encode_messages(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.max_reasoning_tokens = Some(2048);
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive")
+        );
+        assert_event(
+            &report,
+            "sampling.max_reasoning_tokens",
+            LossAction::Drop,
+            MODEL_SHOULD_USE_ADAPTIVE_THINKING,
+        );
+        assert!(
+            report
+                .events
+                .iter()
+                .all(|event| event.path != "sampling.thinking_budget"),
+            "{report:?}"
+        );
+        let (body, report) = encode_messages(
+            "claude-haiku-5-5",
+            IrSampling::patch(|sampling| {
+                sampling.max_reasoning_tokens = Some(2048);
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{body}"
+        );
+        assert_event(
+            &report,
+            "sampling.max_reasoning_tokens",
+            LossAction::Drop,
+            MODEL_REJECTS_ENABLED_THINKING,
+        );
+    }
+
+    #[test]
+    fn messages_r0_default_budget_only_on_enabled_models() {
+        for model in ["claude-opus-4-6", "claude-opus-4-7"] {
+            let (body, report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.include_thoughts = Some(true);
+                }),
+            );
+            let adaptive = json!({"type": "adaptive"});
+            assert_eq!(body.get("thinking"), Some(&adaptive), "{model} {body}");
+            assert!(
+                report
+                    .events
+                    .iter()
+                    .all(|event| event.path != "sampling.thinking_budget"),
+                "{model} {report:?}"
+            );
+            assert_eq!(body.get("max_tokens").and_then(Value::as_u64), Some(4096));
+            assert_ne!(body.pointer("/thinking/budget_tokens"), Some(&json!(10240)));
+        }
+        let (body, report) = encode_messages(
+            "claude-opus-4-5",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+            }),
+        );
+        let enabled = json!({"type": "enabled", "budget_tokens": 10240});
+        assert_eq!(body.get("thinking"), Some(&enabled), "{body}");
+        assert_eq!(body.get("max_tokens").and_then(Value::as_u64), Some(14336));
+        assert_event(
+            &report,
+            "sampling.max_tokens",
+            LossAction::Degrade,
+            "raised above thinking.budget_tokens",
+        );
+    }
+
+    #[test]
+    fn messages_negative_ids_use_the_default() {
+        for model in NON_MATCHES {
+            let policy = super::messages_policy(model);
+            assert_eq!(policy, defaults(), "{model}");
+            assert_fixture_r(model, policy);
+            assert_fixture_d(model, policy);
+            assert_fixture_t(model, policy);
+        }
+    }
+
+    #[test]
+    fn messages_fable_parallel_flag_and_native_tool() {
+        for model in ["claude-fable-5", "claude-mythos-5-2"] {
+            let (body, report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+                    sampling.parallel_tool_calls = Some(false);
+                }),
+            );
+            assert_eq!(
+                body.pointer("/tool_choice/type").and_then(Value::as_str),
+                Some("auto"),
+                "{model} {body}"
+            );
+            assert_eq!(
+                body.pointer("/tool_choice/disable_parallel_tool_use"),
+                Some(&json!(true)),
+                "{model} {body}"
+            );
+            assert!(body.pointer("/tool_choice/name").is_none(), "{model}");
+            assert_eq!(tool_events(&report).len(), 1, "{model} {report:?}");
+        }
+        let (body, report) = encode_messages(
+            "claude-fable-5",
+            IrSampling::patch(|sampling| {
+                sampling.tool_choice = IrToolChoice::Auto;
+            }),
+        );
+        assert!(body.get("tool_choice").is_none(), "{body}");
+        assert!(tool_events(&report).is_empty(), "{report:?}");
+        let (body, report) = encode_messages(
+            "claude-fable-5",
+            IrSampling::patch(|sampling| {
+                sampling.tool_choice = IrToolChoice::None;
+            }),
+        );
+        let none = json!({"type": "none"});
+        assert_eq!(body.get("tool_choice"), Some(&none), "{body}");
+        assert!(tool_events(&report).is_empty(), "{report:?}");
+        let (body, report) = encode_messages(
+            "claude-fable-5",
+            IrSampling::patch(|sampling| {
+                sampling.messages_thinking = Some(json!({"type": "adaptive"}));
+                sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{body}"
+        );
+        let events = tool_events(&report);
+        assert_eq!(events.len(), 1, "{report:?}");
+        assert_eq!(events[0].detail, MODEL_FORCES_TOOL_CHOICE_AUTO);
+        assert_no_detail(&report, "thinking forces tool_choice auto");
+    }
+
+    fn sampling_with_temperature(model: &str, sampling: IrSampling) -> (Value, LossReport) {
+        encode_messages(model, sampling)
+    }
+
+    #[test]
+    fn messages_thinking_type_gates_temperature_and_tool_loss() {
+        for model in [
+            "claude-opus-4-7",
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-haiku-5-5",
+            "claude-fable-5",
+            "claude-mythos-5",
+        ] {
+            let (body, report) = sampling_with_temperature(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.thinking_budget = Some(2048);
+                    sampling.reasoning_effort = Some("high".into());
+                    sampling.temperature = Some(0.2);
+                    sampling.top_k = Some(5);
+                }),
+            );
+            assert_eq!(
+                body.pointer("/thinking/type").and_then(Value::as_str),
+                Some("adaptive"),
+                "{model} {body}"
+            );
+            assert!(near(&body, "temperature", 0.2), "{model} {body}");
+            assert_eq!(
+                body.get("top_k").and_then(Value::as_u64),
+                Some(5),
+                "{model}"
+            );
+            assert_no_detail(&report, "thinking omits temperature");
+            assert_no_detail(&report, "thinking omits top_k");
+            assert_no_detail(&report, "thinking omits top_p");
+        }
+        for (model, thinking) in [
+            ("claude-fable-5", None),
+            ("claude-mythos-5", None),
+            ("claude-opus-4-7", Some("disabled")),
+        ] {
+            let (body, report) = sampling_with_temperature(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.include_thoughts = Some(false);
+                    sampling.temperature = Some(0.2);
+                    sampling.top_k = Some(5);
+                }),
+            );
+            assert_eq!(
+                body.pointer("/thinking/type").and_then(Value::as_str),
+                thinking,
+                "{model} {body}"
+            );
+            assert!(near(&body, "temperature", 0.2), "{model} {body}");
+            assert_eq!(body.get("top_k").and_then(Value::as_u64), Some(5));
+            assert_no_detail(&report, "thinking omits temperature");
+            assert_no_detail(&report, "thinking omits top_k");
+        }
+        for model in [
+            "claude-opus-4-7",
+            "claude-opus-4-6",
+            "claude-haiku-5-5",
+            "claude-fable-5",
+        ] {
+            let (body, report) = sampling_with_temperature(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.thinking_budget = Some(2048);
+                    sampling.temperature = Some(0.2);
+                    sampling.top_p = Some(0.9);
+                }),
+            );
+            assert!(near(&body, "temperature", 0.2), "{model} {body}");
+            assert!(body.get("top_p").is_none(), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.top_p",
+                LossAction::Drop,
+                "temperature and top_p cannot both be specified",
+            );
+            assert_no_detail(&report, "thinking omits top_p");
+            assert_no_detail(&report, "thinking omits temperature");
+        }
+        for model in ["claude-opus-4-5", "claude-haiku-4-5"] {
+            let (body, report) = sampling_with_temperature(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.thinking_budget = Some(2048);
+                    sampling.temperature = Some(0.2);
+                    sampling.top_p = Some(0.9);
+                    sampling.top_k = Some(5);
+                    sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+                }),
+            );
+            let enabled = json!({"type": "enabled", "budget_tokens": 2048});
+            assert_eq!(body.get("thinking"), Some(&enabled), "{model} {body}");
+            assert!(body.get("temperature").is_none(), "{model}");
+            assert!(body.get("top_p").is_none(), "{model}");
+            assert!(body.get("top_k").is_none(), "{model}");
+            assert_event(
+                &report,
+                "sampling.temperature",
+                LossAction::Drop,
+                "thinking omits temperature",
+            );
+            assert_event(
+                &report,
+                "sampling.top_p",
+                LossAction::Drop,
+                "thinking omits top_p",
+            );
+            assert_event(
+                &report,
+                "sampling.top_k",
+                LossAction::Drop,
+                "thinking omits top_k",
+            );
+            assert_no_detail(&report, "temperature and top_p cannot both be specified");
+            let auto = json!({"type": "auto"});
+            assert_eq!(body.get("tool_choice"), Some(&auto), "{model} {body}");
+            let events = tool_events(&report);
+            assert_eq!(events.len(), 1, "{model} {report:?}");
+            assert_eq!(events[0].action, LossAction::Degrade);
+            assert_eq!(events[0].detail, "thinking forces tool_choice auto");
+            assert_no_detail(&report, MODEL_FORCES_TOOL_CHOICE_AUTO);
+        }
+        for model in ["claude-fable-5", "claude-mythos-5"] {
+            let (body, report) = sampling_with_temperature(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.thinking_budget = Some(2048);
+                    sampling.temperature = Some(0.2);
+                    sampling.top_p = Some(0.9);
+                    sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+                }),
+            );
+            assert_eq!(
+                body.pointer("/thinking/type").and_then(Value::as_str),
+                Some("adaptive"),
+                "{model}"
+            );
+            assert!(near(&body, "temperature", 0.2), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.top_p",
+                LossAction::Drop,
+                "temperature and top_p cannot both be specified",
+            );
+            let auto = json!({"type": "auto"});
+            assert_eq!(body.get("tool_choice"), Some(&auto), "{model} {body}");
+            let events = tool_events(&report);
+            assert_eq!(events.len(), 1, "{model} {report:?}");
+            assert_eq!(events[0].detail, MODEL_FORCES_TOOL_CHOICE_AUTO);
+            assert_no_detail(&report, "thinking forces tool_choice auto");
+            assert_no_detail(&report, "thinking omits temperature");
+        }
+        for model in [
+            "claude-opus-4-7",
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-haiku-5-5",
+        ] {
+            let (body, report) = sampling_with_temperature(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.thinking_budget = Some(2048);
+                    sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+                }),
+            );
+            assert_eq!(
+                body.pointer("/thinking/type").and_then(Value::as_str),
+                Some("adaptive"),
+                "{model}"
+            );
+            assert_eq!(
+                body.pointer("/tool_choice/type").and_then(Value::as_str),
+                Some("tool"),
+                "{model} {body}"
+            );
+            assert_eq!(
+                body.pointer("/tool_choice/name").and_then(Value::as_str),
+                Some("get_weather"),
+                "{model}"
+            );
+            assert!(tool_events(&report).is_empty(), "{model} {report:?}");
+        }
+    }
+
+    fn assert_stop(model: &str, dropped: bool) {
+        let (body, report) = encode_on(
+            Wire::ChatCompletions,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.stop = vec!["END".into()];
+            }),
+        );
+        if dropped {
+            assert!(body.get("stop").is_none(), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.stop",
+                LossAction::Drop,
+                "o3 and o4-mini Chat Completions reject stop",
+            );
+        } else {
+            assert_eq!(body.get("stop"), Some(&json!(["END"])), "{model} {body}");
+            assert!(
+                report
+                    .events
+                    .iter()
+                    .all(|event| event.path != "sampling.stop" || event.action != LossAction::Drop),
+                "{model} {report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chat_stop_contract_and_o3_mini_keeps_stop() {
+        for model in [
+            "o3",
+            "sxs-o3",
+            "openai/o3-2025-04-16",
+            "o4-mini",
+            "sxs-o4-mini",
+        ] {
+            assert_stop(model, true);
+        }
+        for model in ["o3-mini", "sxs-o3-mini", "gpt-4o", "o1"] {
+            assert_stop(model, false);
+        }
+    }
+
+    fn chat_logprobs(model: &str, effort: Option<&str>) -> (Value, LossReport) {
+        encode_on(
+            Wire::ChatCompletions,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.logprobs = Some(true);
+                sampling.top_logprobs = Some(2);
+                if let Some(effort) = effort {
+                    sampling.reasoning_effort = Some(effort.into());
+                }
+            }),
+        )
+    }
+
+    fn responses_sampling(model: &str, effort: Option<&str>) -> (Value, LossReport) {
+        encode_on(
+            Wire::Responses,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.2);
+                sampling.top_p = Some(0.9);
+                if let Some(effort) = effort {
+                    sampling.reasoning_effort = Some(effort.into());
+                }
+            }),
+        )
+    }
+
+    fn assert_chat_logprobs_omitted(model: &str, effort: Option<&str>) {
+        let (body, report) = chat_logprobs(model, effort);
+        assert!(body.get("logprobs").is_none(), "{model} {body}");
+        assert!(body.get("top_logprobs").is_none(), "{model} {body}");
+        assert!(
+            has_event(
+                &report,
+                "sampling.logprobs",
+                LossAction::Drop,
+                "gpt-5 family Chat Completions reject logprobs unless gpt-5.1 or gpt-5.2 reasoning effort is none"
+            ),
+            "{model} {report:?}"
+        );
+    }
+
+    fn assert_chat_logprobs_kept(model: &str, effort: Option<&str>) {
+        let (body, report) = chat_logprobs(model, effort);
+        assert_eq!(
+            body.get("logprobs").and_then(Value::as_bool),
+            Some(true),
+            "{model}"
+        );
+        assert_eq!(
+            body.get("top_logprobs").and_then(Value::as_u64),
+            Some(2),
+            "{model}"
+        );
+        assert!(
+            report
+                .events
+                .iter()
+                .all(|event| event.path != "sampling.logprobs" || event.action != LossAction::Drop),
+            "{model} {report:?}"
+        );
+    }
+
+    #[test]
+    fn gpt5_sampling_contract_includes_effort_none() {
+        for model in ["gpt-5", "sxs-gpt-5"] {
+            assert_chat_logprobs_omitted(model, None);
+            assert_chat_logprobs_omitted(model, Some("none"));
+            let (body, report) = responses_sampling(model, None);
+            assert!(body.get("temperature").is_none(), "{model} {body}");
+            assert!(body.get("top_p").is_none(), "{model} {body}");
+            assert!(
+                has_event(
+                    &report,
+                    "sampling.temperature",
+                    LossAction::Drop,
+                    "gpt-5 family Responses reject temperature unless gpt-5.1 or gpt-5.2 reasoning effort is none"
+                ),
+                "{model} {report:?}"
+            );
+            assert!(
+                has_event(
+                    &report,
+                    "sampling.top_p",
+                    LossAction::Drop,
+                    "gpt-5 family Responses reject top_p unless gpt-5.1 or gpt-5.2 reasoning effort is none"
+                ),
+                "{model}"
+            );
+        }
+        for model in ["gpt-5.1", "sxs-gpt-5.1"] {
+            assert_chat_logprobs_omitted(model, Some("low"));
+            assert_chat_logprobs_kept(model, Some("none"));
+            assert_chat_logprobs_kept(model, None);
+            let (low_body, _) = responses_sampling(model, Some("low"));
+            assert!(low_body.get("temperature").is_none(), "{model} {low_body}");
+            assert!(low_body.get("top_p").is_none(), "{model}");
+            for effort in [Some("none"), None] {
+                let (body, report) = responses_sampling(model, effort);
+                assert!(near(&body, "temperature", 0.2), "{model} {effort:?} {body}");
+                assert!(near(&body, "top_p", 0.9), "{model} {body}");
+                assert!(
+                    report.events.iter().all(|event| {
+                        event.path != "sampling.temperature" || event.action != LossAction::Drop
+                    }),
+                    "{model} {report:?}"
+                );
+            }
+        }
+        assert_chat_logprobs_kept("gpt-5.2", Some("none"));
+        assert_chat_logprobs_omitted("gpt-5.2", Some("low"));
+    }
+
+    #[test]
+    fn gpt5_1_effort_none_still_drops_chat_temperature() {
+        for model in ["gpt-5.1", "sxs-gpt-5.1"] {
+            for effort in [Some("none"), None] {
+                let (body, report) = encode_on(
+                    Wire::ChatCompletions,
+                    model,
+                    IrSampling::patch(|sampling| {
+                        sampling.max_tokens = Some(64);
+                        sampling.temperature = Some(0.2);
+                        sampling.logprobs = Some(true);
+                        sampling.top_logprobs = Some(2);
+                        if let Some(effort) = effort {
+                            sampling.reasoning_effort = Some(effort.into());
+                        }
+                    }),
+                );
+                assert!(
+                    body.get("temperature").is_none(),
+                    "{model} {effort:?} {body}"
+                );
+                assert_eq!(
+                    body.get("max_completion_tokens").and_then(Value::as_u64),
+                    Some(64),
+                    "{model} {body}"
+                );
+                assert_eq!(body.get("logprobs").and_then(Value::as_bool), Some(true));
+                assert!(
+                    report.events.iter().all(|event| {
+                        event.path != "sampling.logprobs" || event.action != LossAction::Drop
+                    }),
+                    "{model} {report:?}"
+                );
+                let (responses, responses_report) = encode_on(
+                    Wire::Responses,
+                    model,
+                    IrSampling::patch(|sampling| {
+                        sampling.temperature = Some(0.2);
+                        if let Some(effort) = effort {
+                            sampling.reasoning_effort = Some(effort.into());
+                        }
+                    }),
+                );
+                assert!(
+                    near(&responses, "temperature", 0.2),
+                    "{model} {effort:?} {responses}"
+                );
+                assert!(
+                    responses_report.events.iter().all(|event| {
+                        event.path != "sampling.temperature" || event.action != LossAction::Drop
+                    }),
+                    "{model} {responses_report:?}"
+                );
+            }
+        }
+    }
+
+    fn thinking_config(body: &Value) -> &Value {
+        body.pointer("/generationConfig/thinkingConfig")
+            .unwrap_or(&Value::Null)
+    }
+
+    #[test]
+    fn gemini_generation_contract() {
+        let both = IrSampling::patch(|sampling| {
+            sampling.thinking_budget = Some(2048);
+            sampling.reasoning_effort = Some("high".into());
+        });
+        for model in [
+            "gemini-2",
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "sxs-gemini-2.5-flash",
+            "foo-gemini-2",
+            "models/gemini-2.5-flash-lite",
+            "sxs-gemini-2.5-flash:tuned",
+        ] {
+            let (body, report) = encode_on(Wire::Gemini, model, both.clone());
+            let config = thinking_config(&body);
+            assert_eq!(
+                config.get("thinkingBudget"),
+                Some(&json!(2048)),
+                "{model} {body}"
+            );
+            assert!(config.get("thinkingLevel").is_none(), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "model accepts thinkingBudget, not thinkingLevel",
+            );
+        }
+        for model in [
+            "gemini-3-pro",
+            "sxs-gemini-3-pro",
+            "gemini-20-flash",
+            "mygemini-2.5-flash",
+        ] {
+            let (body, report) = encode_on(Wire::Gemini, model, both.clone());
+            let config = thinking_config(&body);
+            assert_eq!(
+                config.get("thinkingLevel").and_then(Value::as_str),
+                Some("high"),
+                "{model} {body}"
+            );
+            assert!(config.get("thinkingBudget").is_none(), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.thinking_budget",
+                LossAction::Drop,
+                "thinking_budget and thinking_level are not supported together",
+            );
+        }
+    }
+
+    fn assert_completion(model: &str, max_completion: bool) {
+        let (body, _) = encode_on(
+            Wire::ChatCompletions,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.max_tokens = Some(32);
+            }),
+        );
+        if max_completion {
+            assert_eq!(
+                body.get("max_completion_tokens").and_then(Value::as_u64),
+                Some(32),
+                "{model} {body}"
+            );
+            assert!(body.get("max_tokens").is_none(), "{model}");
+        } else {
+            assert_eq!(
+                body.get("max_tokens").and_then(Value::as_u64),
+                Some(32),
+                "{model}"
+            );
+            assert!(body.get("max_completion_tokens").is_none(), "{model}");
+        }
+    }
+
+    #[test]
+    fn chat_max_completion_contract() {
+        for model in [
+            "o1",
+            "o3-mini",
+            "o3",
+            "gpt-5",
+            "gpt-5.1",
+            "gpt-50",
+            "sxs-gpt-5",
+        ] {
+            assert_completion(model, true);
+        }
+        for model in ["o10", "o30"] {
+            assert_completion(model, false);
+        }
+    }
+
+    #[test]
+    fn match_kind_quirks() {
+        assert_eq!(
+            super::gpt5_sampling_from_rows(MATRIX, "gpt-5-2000"),
+            Gpt5Sampling::Always
+        );
+        assert_eq!(
+            super::chat_max_tokens_from_rows(MATRIX, "gpt-5-2000"),
+            super::ChatMaxTokens::MaxCompletion
+        );
+        let (body, _) = encode_on(
+            Wire::ChatCompletions,
+            "gpt-5-2000",
+            IrSampling::patch(|sampling| {
+                sampling.max_tokens = Some(32);
+                sampling.logprobs = Some(true);
+                sampling.reasoning_effort = Some("none".into());
+            }),
+        );
+        assert!(body.get("logprobs").is_none(), "{body}");
+        assert_eq!(
+            body.get("max_completion_tokens").and_then(Value::as_u64),
+            Some(32)
+        );
+
+        assert_eq!(
+            super::gpt5_sampling_from_rows(MATRIX, "gpt-5-2"),
+            Gpt5Sampling::Allow
+        );
+        let (body, _) = encode_on(
+            Wire::ChatCompletions,
+            "gpt-5-2",
+            IrSampling::patch(|sampling| {
+                sampling.max_tokens = Some(32);
+                sampling.logprobs = Some(true);
+                sampling.reasoning_effort = Some("low".into());
+            }),
+        );
+        assert_eq!(
+            body.get("logprobs").and_then(Value::as_bool),
+            Some(true),
+            "{body}"
+        );
+        assert_eq!(
+            body.get("max_completion_tokens").and_then(Value::as_u64),
+            Some(32)
+        );
+
+        let (body, _) = encode_on(
+            Wire::ChatCompletions,
+            "gpt-5-miniextra",
+            IrSampling::patch(|sampling| {
+                sampling.max_tokens = Some(32);
+                sampling.logprobs = Some(true);
+            }),
+        );
+        assert_eq!(
+            body.get("logprobs").and_then(Value::as_bool),
+            Some(true),
+            "{body}"
+        );
+        assert!(body.get("max_completion_tokens").is_some(), "{body}");
+
+        let (body, _) = encode_on(
+            Wire::ChatCompletions,
+            "o3-miniv2",
+            IrSampling::patch(|sampling| {
+                sampling.stop = vec!["END".into()];
+                sampling.max_tokens = Some(32);
+            }),
+        );
+        assert_eq!(body.get("stop"), Some(&json!(["END"])), "{body}");
+        assert_eq!(
+            body.get("max_completion_tokens").and_then(Value::as_u64),
+            Some(32),
+            "{body}"
+        );
+
+        let (body, _) = encode_on(
+            Wire::ChatCompletions,
+            "o30",
+            IrSampling::patch(|sampling| {
+                sampling.stop = vec!["END".into()];
+                sampling.max_tokens = Some(32);
+            }),
+        );
+        assert_eq!(body.get("stop"), Some(&json!(["END"])), "{body}");
+        assert_eq!(
+            body.get("max_tokens").and_then(Value::as_u64),
+            Some(32),
+            "{body}"
+        );
+        assert!(body.get("max_completion_tokens").is_none(), "{body}");
+
+        assert_completion("o10", false);
+    }
+
+    #[test]
+    fn gemini_level_lexicon_keeps_xhigh_and_drops_none_and_max() {
+        assert_eq!(
+            super::GEMINI_THINKING_LEVELS,
+            ["low", "medium", "high", "minimal", "xhigh"]
+        );
+        for effort in ["xhigh", "x-high"] {
+            let (body, report) = encode_on(
+                Wire::Gemini,
+                "gemini-3-pro",
+                IrSampling::patch(|sampling| {
+                    sampling.reasoning_effort = Some(effort.into());
+                }),
+            );
+            assert_eq!(
+                thinking_config(&body)
+                    .get("thinkingLevel")
+                    .and_then(Value::as_str),
+                Some("xhigh"),
+                "{effort} {body}"
+            );
+            assert_no_detail(&report, "unmapped effort");
+        }
+        for effort in ["none", "max"] {
+            let (body, report) = encode_on(
+                Wire::Gemini,
+                "gemini-3-pro",
+                IrSampling::patch(|sampling| {
+                    sampling.reasoning_effort = Some(effort.into());
+                }),
+            );
+            assert_ne!(
+                thinking_config(&body)
+                    .get("thinkingLevel")
+                    .and_then(Value::as_str),
+                Some(effort),
+                "{body}"
+            );
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "unmapped effort",
+            );
+        }
+    }
+
+    fn markdown_cell(markdown: &str, row_label: &str, column: usize) -> String {
+        for line in markdown.lines() {
+            let parts: Vec<&str> = line.split('|').collect();
+            if parts.len() > column && parts[1].trim() == row_label {
+                return parts[column].trim().to_string();
+            }
+        }
+        panic!("no row {row_label}");
+    }
+
+    #[test]
+    fn consume_thinking_cells_match_matrix() {
+        let notes = include_str!("../../../../docs/CONSUME.md");
+        let max_cell = markdown_cell(notes, "`max_reasoning_tokens`", 2);
+        let generated = super::consume_max_reasoning_tokens_cell();
+        assert_eq!(max_cell, generated);
+        let exact = "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Fable 5, Mythos 5, and Haiku 5.5 write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `model rejects thinking.type enabled`. Opus 5.5 and Sonnet 5.5 follow Opus 5 and Sonnet 5 for that thinking object. Opus 4.6 and Sonnet 4.6 also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `model should use adaptive thinking`, not `model rejects thinking.type enabled`. Fable 5 and Mythos 5 omit `thinking` when `include_thoughts` is false. The loss detail is `model rejects thinking.type disabled`. Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Haiku 5.5, Opus 4.6, and Sonnet 4.6 still write `thinking.type` disabled. A suffix that starts with `-` is the same family, including a date and the ids `claude-fable-5-1`, `claude-fable-5-2`, `claude-mythos-5-1`, and `claude-mythos-5-2`. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5.";
+        assert_eq!(generated, exact);
+        for id in [
+            "claude-opus-4-70",
+            "claude-opus-4-60",
+            "claude-haiku-50",
+            "claude-haiku-5",
+            "claude-fable-50",
+            "myclaude-fable-5",
+        ] {
+            assert!(max_cell.contains(id), "{id}");
+        }
+        assert!(!max_cell.contains("Opus 4.7, Opus 4.8, Opus 5, and Sonnet 5 write"));
+        assert_eq!(
+            markdown_cell(notes, "`include_thoughts`", 2),
+            super::consume_include_thoughts_cell()
+        );
+        assert_eq!(
+            markdown_cell(notes, "`reasoning_effort`", 2),
+            super::consume_reasoning_effort_cell()
+        );
+        let digits = MATRIX.iter().find_map(|row| match row.kind {
+            MatchKind::GeminiGeneration { digits } => Some(digits),
+            _ => None,
+        });
+        assert_eq!(digits, Some("2"));
+        let gemini = markdown_cell(notes, "`max_reasoning_tokens`", 3);
+        assert!(gemini.contains("exactly `2`"), "{gemini}");
+        let paragraph = "Changing Messages `thinking` from `type` `enabled` with `budget_tokens` to `type` `adaptive`, or omitting `thinking` when `include_thoughts` is false, changes the request body. The first request after that change misses the prompt cache. That miss is accepted.";
+        assert!(notes.contains(paragraph));
+        assert!(notes.contains("model-matrix.md"));
+        let proxy = include_str!("../../../../examples/proxy.md");
+        assert!(proxy.contains("claude-fable-5"));
+        assert!(proxy.contains("claude-mythos-5"));
+        assert!(proxy.contains("claude-fable-50"));
+        assert!(proxy.contains("Haiku 5.5"));
+        let ir = include_str!("../ir/mod.rs");
+        assert!(ir.contains(MODEL_REJECTS_ENABLED_THINKING));
+        assert!(ir.contains(MODEL_SHOULD_USE_ADAPTIVE_THINKING));
+        assert!(ir.contains("Fable 5"));
+        assert!(ir.contains("Haiku 5.5"));
+        assert!(ir.contains("gpt-5-20"));
+    }
+
+    #[test]
+    fn model_matrix_md_matches_renderer() {
+        let doc = include_str!("../../../../docs/model-matrix.md");
+        let start_tag = "<!-- model-matrix:start -->";
+        let end_tag = "<!-- model-matrix:end -->";
+        let start = doc.find(start_tag).expect("start marker") + start_tag.len();
+        let end = doc[start..].find(end_tag).expect("end marker") + start;
+        let region = doc[start..end].trim();
+        let rendered = super::render_model_matrix_markdown();
+        let outside = format!(
+            "{}{}",
+            &doc[..doc.find(start_tag).expect("start")],
+            &doc[end + end_tag.len()..]
+        );
+        assert!(
+            outside.contains("The matrix does not discover brand-new vendor models by itself."),
+            "{outside}"
+        );
+        if region != rendered.trim() {
+            let path = std::env::temp_dir().join("model-matrix-rendered.md");
+            std::fs::write(&path, &rendered).expect("write render");
+            panic!("marker region drifted, rendered at {}", path.display());
+        }
+    }
+
+    #[test]
+    fn old_family_slices_are_gone() {
+        let messages = include_str!("messages.rs");
+        assert!(!messages.contains("REJECTING_FAMILIES"));
+        assert!(!messages.contains("messages_rejects_manual_thinking"));
+        let files = [
+            messages,
+            include_str!("mod.rs"),
+            include_str!("chat.rs"),
+            include_str!("gemini.rs"),
+            include_str!("responses.rs"),
+            include_str!("converse.rs"),
+        ];
+        for needle in [
+            "stop_unsupported_leaf",
+            "gpt5_sampling_leaf_rejected",
+            "max_completion_leaf",
+            "gemini_generation_is_2",
+        ] {
+            for src in files {
+                assert!(!src.contains(needle), "{needle}");
+            }
+        }
+    }
+
+    #[test]
+    fn matrix_is_not_reexported() {
+        let lib = include_str!("../lib.rs");
+        assert!(!lib.contains("matrix"), "{lib}");
+    }
+
+    #[test]
+    fn gemini_budget_only_matches_generation_column() {
+        assert!(super::gemini_budget_only_from_rows(
+            MATRIX,
+            "gemini-2.5-flash"
+        ));
+        assert!(!super::gemini_budget_only_from_rows(MATRIX, "gemini-3-pro"));
+        assert_eq!(
+            super::chat_stop_from_rows(MATRIX, "o3-mini"),
+            ChatStop::Send
+        );
+        assert_eq!(super::chat_stop_from_rows(MATRIX, "o3"), ChatStop::Drop);
+    }
+}
