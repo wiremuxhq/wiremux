@@ -1642,6 +1642,35 @@ mod tests {
                 .all(|event| event.path != "sampling.thinking_budget"),
             "{model} {report:?}"
         );
+        assert_event(
+            &report,
+            "sampling.reasoning_effort",
+            LossAction::Preserve,
+            "messages output_config.effort",
+        );
+        if super::messages_policy(model).effort == MessagesEffort::XHighToMax {
+            let (xhigh_body, xhigh_report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.reasoning_effort = Some("xhigh".into());
+                }),
+            );
+            assert!(xhigh_body.get("thinking").is_none(), "{model} {xhigh_body}");
+            assert_eq!(
+                xhigh_body
+                    .pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("max"),
+                "{model} {xhigh_body}"
+            );
+            assert_event(
+                &xhigh_report,
+                "sampling.reasoning_effort",
+                LossAction::Degrade,
+                super::MODEL_REJECTS_EFFORT_XHIGH,
+            );
+            assert_no_preserve_effort(&xhigh_report);
+        }
     }
 
     #[test]
@@ -3699,6 +3728,54 @@ mod tests {
             );
             assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
         }
+    }
+
+    #[test]
+    fn messages_fable_5_native_adaptive_thoughts_off_keeps_effort() {
+        let (body, report) = encode_messages(
+            "claude-fable-5",
+            IrSampling::patch(|sampling| {
+                sampling.messages_thinking = Some(json!({"type": "adaptive"}));
+                sampling.include_thoughts = Some(false);
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("high"),
+            "{body}"
+        );
+        assert_no_detail(&report, "thinking disabled");
+    }
+
+    #[test]
+    fn messages_sonnet_5_5_native_between_tools_thoughts_off_keeps_effort() {
+        let (body, report) = encode_messages(
+            "claude-sonnet-5-5",
+            IrSampling::patch(|sampling| {
+                sampling.messages_thinking = Some(json!({"type": "between_tools"}));
+                sampling.include_thoughts = Some(false);
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("between_tools"),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("xhigh"),
+            "{body}"
+        );
+        assert_no_detail(&report, "thinking disabled");
     }
 
     fn round_trip(
