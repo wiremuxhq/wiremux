@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.6](https://github.com/wiremuxhq/wiremux/compare/v0.12.5...v0.12.6) (2026-12-27)
+
+
+### Bug Fixes
+
+* keep native thoughts-off effort and stop a stem-tie panic ([#870](https://github.com/wiremuxhq/wiremux/issues/870)) ([78dad5f](https://github.com/wiremuxhq/wiremux/commit/78dad5f11ecced97421f68ac34d9636019d8894c))
+* stop Messages encode from sending rejected Claude fields ([#868](https://github.com/wiremuxhq/wiremux/issues/868)) ([a00bcc0](https://github.com/wiremuxhq/wiremux/commit/a00bcc05c19483a7afb69136850c98a24728c2fa)), refs [#865](https://github.com/wiremuxhq/wiremux/issues/865) [#866](https://github.com/wiremuxhq/wiremux/issues/866) [#867](https://github.com/wiremuxhq/wiremux/issues/867)
+
 ## [0.12.5](https://github.com/wiremuxhq/wiremux/compare/v0.12.4...v0.12.5) (2026-12-26)
 
 
