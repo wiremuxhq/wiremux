@@ -65,10 +65,19 @@ impl Default for IrRequest {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct IrSampling {
+    /// Messages drops this when the model matrix sampling column is reject.
+    /// The loss detail is `model rejects temperature`. That drop is not
+    /// `thinking omits temperature`.
     pub temperature: Option<f32>,
+    /// Messages drops this with `model rejects top_p` on a sampling reject
+    /// row. On other Messages ids, a set temperature still drops `top_p`
+    /// with `temperature and top_p cannot both be specified` when thinking
+    /// is not `type` `enabled`.
     pub top_p: Option<f32>,
     /// Messages `top_k`. Gemini `generationConfig.topK`.
     /// Chat Completions, Responses, and Converse drop.
+    /// Messages also drops this with `model rejects top_k` when the
+    /// sampling column is reject.
     pub top_k: Option<u32>,
     /// Host max output tokens.
     ///
@@ -98,9 +107,11 @@ pub struct IrSampling {
     /// Client asked for SSE. Grok TUI always sets this.
     pub stream: Option<bool>,
     /// Gemini `thinkingConfig.includeThoughts`; Messages `thinking.type`
-    /// (`enabled`, `adaptive`, or `disabled`). Fable 5 and Mythos 5 omit
-    /// the object instead of writing `disabled`. Responses
-    /// `reasoning.summary` (`auto` when true). Chat Completions drops.
+    /// (`enabled`, `adaptive`, `between_tools`, or `disabled`). Fable 5,
+    /// Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 omit the object instead
+    /// of writing `disabled`. Sonnet 5.5 writes `between_tools` instead of
+    /// `disabled`. Responses `reasoning.summary` (`auto` when true). Chat
+    /// Completions drops.
     pub include_thoughts: Option<bool>,
     /// Gemini `thinkingConfig.thinkingBudget` (decode and encode).
     /// Gemini omits this when it also writes `thinkingLevel`. Gemini 2.x
@@ -115,6 +126,8 @@ pub struct IrSampling {
     /// Sonnet 5, Fable 5, Mythos 5, and Haiku 5.5 omit `budget_tokens`
     /// and record `model rejects thinking.type enabled`. Opus 4.6 and
     /// Sonnet 4.6 omit it and record `model should use adaptive thinking`.
+    /// Opus 5.5, Sonnet 5.5, Opus 5.6, and Sonnet 5.6 also omit
+    /// `budget_tokens` and record `model rejects thinking.type enabled`.
     /// Messages decode leaves this `None`
     /// and writes `budget_tokens` into `max_reasoning_tokens`.
     pub thinking_budget: Option<u32>,
@@ -124,7 +137,10 @@ pub struct IrSampling {
     /// Gemini 2.x, which accepts a budget and not a level, including when
     /// `-` sits immediately before `gemini-`. Converse encode
     /// emits `outputConfig.effort` (`low`/`medium`/`high`/`xhigh`/`max`;
-    /// `x-high` degrades to `xhigh`).
+    /// `x-high` degrades to `xhigh`). Messages Opus 4.6 and Sonnet 4.6
+    /// write `max` when the trimmed effort is `xhigh` and record
+    /// `model rejects effort xhigh`. Other Messages ids write `xhigh`
+    /// unchanged.
     pub reasoning_effort: Option<String>,
     /// Host cap on reasoning tokens.
     ///
@@ -134,6 +150,8 @@ pub struct IrSampling {
     /// Fable 5, Mythos 5, and Haiku 5.5 omit `budget_tokens` and record
     /// `model rejects thinking.type enabled`. Opus 4.6 and Sonnet 4.6
     /// omit it and record `model should use adaptive thinking`.
+    /// Opus 5.5, Sonnet 5.5, Opus 5.6, and Sonnet 5.6 also omit
+    /// `budget_tokens` and record `model rejects thinking.type enabled`.
     /// Gemini encode emits it as
     /// `thinkingConfig.thinkingBudget` when `thinking_budget` is unset
     /// and no `thinkingLevel` is written. Gemini 2.x still uses it as
