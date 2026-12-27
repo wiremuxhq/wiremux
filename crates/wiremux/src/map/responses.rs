@@ -1550,7 +1550,7 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             report.record(
                 "sampling.temperature",
                 LossAction::Drop,
-                "gpt-5 family Responses reject temperature unless gpt-5.1 or gpt-5.2 reasoning effort is none",
+                super::matrix::MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE,
             );
         } else {
             body["temperature"] = super::json_f32(t);
@@ -1561,7 +1561,7 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             report.record(
                 "sampling.top_p",
                 LossAction::Drop,
-                "gpt-5 family Responses reject top_p unless gpt-5.1 or gpt-5.2 reasoning effort is none",
+                super::matrix::MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE,
             );
         } else {
             body["top_p"] = super::json_f32(p);
@@ -1665,7 +1665,7 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             report.record(
                 "sampling.top_logprobs",
                 LossAction::Drop,
-                "gpt-5 family Responses reject top_logprobs unless gpt-5.1 or gpt-5.2 reasoning effort is none",
+                super::matrix::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
             );
         } else {
             body["top_logprobs"] = json!(n);

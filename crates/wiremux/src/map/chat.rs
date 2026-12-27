@@ -1391,25 +1391,53 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
             body["max_tokens"] = json!(max);
         }
     }
+    let chat_stop = super::matrix::chat_stop_policy(&ir.model);
     if !s.stop.is_empty() {
-        if super::chat_stop_unsupported(&ir.model) {
-            report.record(
-                "sampling.stop",
-                LossAction::Drop,
-                "o3 and o4-mini Chat Completions reject stop",
-            );
-        } else {
-            let stop = super::kept_stop(&s.stop, report);
-            if !stop.is_empty() {
-                body["stop"] = json!(stop);
+        match chat_stop {
+            super::matrix::ChatStop::DropWithPenalties => {
+                report.record(
+                    "sampling.stop",
+                    LossAction::Drop,
+                    super::matrix::MODEL_REJECTS_STOP,
+                );
+            }
+            super::matrix::ChatStop::Drop => {
+                report.record(
+                    "sampling.stop",
+                    LossAction::Drop,
+                    "o3 and o4-mini Chat Completions reject stop",
+                );
+            }
+            super::matrix::ChatStop::Send => {
+                let stop = super::kept_stop(&s.stop, report);
+                if !stop.is_empty() {
+                    body["stop"] = json!(stop);
+                }
             }
         }
     }
+    let drop_penalties = chat_stop == super::matrix::ChatStop::DropWithPenalties;
     if let Some(fp) = s.frequency_penalty {
-        body["frequency_penalty"] = super::json_f32(fp);
+        if drop_penalties {
+            report.record(
+                "sampling.frequency_penalty",
+                LossAction::Drop,
+                super::matrix::MODEL_REJECTS_FREQUENCY_PENALTY,
+            );
+        } else {
+            body["frequency_penalty"] = super::json_f32(fp);
+        }
     }
     if let Some(pp) = s.presence_penalty {
-        body["presence_penalty"] = super::json_f32(pp);
+        if drop_penalties {
+            report.record(
+                "sampling.presence_penalty",
+                LossAction::Drop,
+                super::matrix::MODEL_REJECTS_PRESENCE_PENALTY,
+            );
+        } else {
+            body["presence_penalty"] = super::json_f32(pp);
+        }
     }
     if let Some(seed) = s.seed {
         body["seed"] = json!(seed);
@@ -1471,13 +1499,13 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         report.record(
             "sampling.logprobs",
             LossAction::Drop,
-            "gpt-5 family Chat Completions reject logprobs unless gpt-5.1 or gpt-5.2 reasoning effort is none",
+            super::matrix::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
         );
         if s.top_logprobs.is_some() {
             report.record(
                 "sampling.top_logprobs",
                 LossAction::Drop,
-                "gpt-5 family Chat Completions reject logprobs unless gpt-5.1 or gpt-5.2 reasoning effort is none",
+                super::matrix::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
             );
         }
     } else {

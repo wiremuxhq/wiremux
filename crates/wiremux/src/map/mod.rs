@@ -1249,7 +1249,7 @@ pub(crate) fn openai_model_leaf(model: &str) -> &str {
     model.rsplit('/').next().unwrap_or(model)
 }
 
-pub(crate) use matrix::{chat_stop_unsupported, gpt5_sampling_params_rejected};
+pub(crate) use matrix::gpt5_sampling_params_rejected;
 
 fn json_f32(value: f32) -> Value {
     let parsed = value.to_string().parse::<f64>().unwrap_or(f64::from(value));
