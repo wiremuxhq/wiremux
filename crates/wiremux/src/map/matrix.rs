@@ -308,12 +308,11 @@ fn row_matches(row: &MatrixRow, model: &str) -> bool {
 
 fn resolve<T, F>(rows: &[MatrixRow], model: &str, pick: F) -> Option<T>
 where
-    T: Copy + PartialEq,
+    T: Copy,
     F: Fn(&MatrixRow) -> Option<T>,
 {
     let mut best_len = 0;
     let mut best: Option<T> = None;
-    let mut tie = false;
     for row in rows {
         if matches!(row.status, RowStatus::Gap { .. }) {
             continue;
@@ -325,17 +324,13 @@ where
             continue;
         }
         let len = row.stem.len();
+        // A longer stem wins. Equal length keeps the earlier row so a
+        // request still encodes when two contract rows match.
         if best.is_none() || len > best_len {
             best = Some(value);
             best_len = len;
-            tie = false;
-        } else if len == best_len && best != Some(value) {
-            // Same-length disagreement is not a shipped row. Keep the
-            // earlier contract row so a request still encodes.
-            tie = true;
         }
     }
-    debug_assert!(!tie, "matrix contract rows tie on stem length");
     best
 }
 
@@ -924,7 +919,7 @@ fn consume_max_reasoning_tokens_cell() -> String {
         row.messages.disabled == Some(DisabledThinking::WriteDisabled)
     }));
     format!(
-        "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). {reject} write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `{MODEL_REJECTS_ENABLED_THINKING}`. {deprecated} also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `{MODEL_SHOULD_USE_ADAPTIVE_THINKING}`, not `{MODEL_REJECTS_ENABLED_THINKING}`. {omit} omit `thinking` when `include_thoughts` is false. The loss detail is `{MODEL_REJECTS_DISABLED_THINKING}`. {between} {between_verb} `thinking.type` between_tools when `include_thoughts` is false. {still_disabled} still write `thinking.type` disabled. A suffix that starts with `-` is the same family, including a date. `claude-fable-5-1` and `claude-fable-5-2` are their own rows for sampling and follow Fable 5 for the thinking object. `claude-mythos-5-1` and `claude-mythos-5-2` are their own rows for sampling and follow Mythos 5 for the thinking object. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5. `claude-opus-5-50` is not Opus 5.5 or Opus 5.6. `claude-sonnet-5-50` is not Sonnet 5.5 or Sonnet 5.6. `claude-fable-5-10` is not Fable 5.1."
+        "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). {reject} write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `{MODEL_REJECTS_ENABLED_THINKING}`. {deprecated} also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `{MODEL_SHOULD_USE_ADAPTIVE_THINKING}`, not `{MODEL_REJECTS_ENABLED_THINKING}`. {omit} omit `thinking` when `include_thoughts` is false. The loss detail is `{MODEL_REJECTS_DISABLED_THINKING}`. {between} {between_verb} `thinking.type` between_tools when `include_thoughts` is false. {still_disabled} still write `thinking.type` disabled. That omit, between_tools, or disabled result holds only when `messages_thinking` is not a native `adaptive` or `between_tools` object. A suffix that starts with `-` is the same family, including a date. `claude-fable-5-1` and `claude-fable-5-2` are their own rows for sampling and follow Fable 5 for the thinking object. `claude-mythos-5-1` and `claude-mythos-5-2` are their own rows for sampling and follow Mythos 5 for the thinking object. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5. `claude-opus-5-50` is not Opus 5.5 or Opus 5.6. `claude-sonnet-5-50` is not Sonnet 5.5 or Sonnet 5.6. `claude-fable-5-10` is not Fable 5.1."
     )
 }
 
@@ -941,7 +936,7 @@ fn consume_include_thoughts_cell() -> String {
         "write"
     };
     format!(
-        "`thinking.type` is `enabled`, `adaptive`, `between_tools`, or `disabled`. {omit} omit the object instead of writing `disabled` (`{MODEL_REJECTS_DISABLED_THINKING}`). {between} {between_verb} `thinking.type` between_tools instead of `disabled`. Fable 5.1, Fable 5.2, Mythos 5.1, and Mythos 5.2 follow Fable 5 and Mythos 5 for that object."
+        "`thinking.type` is `enabled`, `adaptive`, `between_tools`, or `disabled`. {omit} omit the object instead of writing `disabled` (`{MODEL_REJECTS_DISABLED_THINKING}`). {between} {between_verb} `thinking.type` between_tools instead of `disabled`. A caller `messages_thinking` object whose type is `adaptive` or `between_tools` is copied and is not rewritten, so those results do not apply, and `include_thoughts` is dropped (`native thinking object`). Fable 5.1, Fable 5.2, Mythos 5.1, and Mythos 5.2 follow Fable 5 and Mythos 5 for that object."
     )
 }
 
@@ -961,7 +956,7 @@ fn consume_reasoning_effort_cell() -> String {
         row.messages.effort == Some(MessagesEffort::XHighToMax)
     }));
     format!(
-        "`output_config.effort` when the trimmed string is non-empty. It is left unset when `include_thoughts` is false and the body writes `thinking.type` disabled. {omit} still write `output_config.effort` when `include_thoughts` is false, because they omit `thinking` instead. {between} still {still_verb} `output_config.effort` when `include_thoughts` is false, because {because} `between_tools` instead of `disabled`. When {xhigh} write the field, a trimmed effort that compares equal to `xhigh` in ASCII case-insensitive compare is written as `max`. The loss detail is `{MODEL_REJECTS_EFFORT_XHIGH}`. Any other effort, and any model whose effort column is blank, is written trimmed and unchanged, including `xhigh`."
+        "`output_config.effort` when the trimmed string is non-empty. It is left unset when `include_thoughts` is false and the body writes `thinking.type` disabled, or when `include_thoughts` is false and a copied native object stays `adaptive` or `between_tools` on a model that would write `disabled`, dropping effort (`thinking disabled`), while models that omit `thinking` or write `between_tools` still write effort and do not rewrite that object. {omit} still write `output_config.effort` when `include_thoughts` is false, because they omit `thinking` instead. {between} still {still_verb} `output_config.effort` when `include_thoughts` is false, because {because} `between_tools` instead of `disabled`. When {xhigh} write the field, a trimmed effort that compares equal to `xhigh` in ASCII case-insensitive compare is written as `max`. The loss detail is `{MODEL_REJECTS_EFFORT_XHIGH}`. Any other effort, and any model whose effort column is blank, is written trimmed and unchanged, including `xhigh`."
     )
 }
 
@@ -1642,6 +1637,35 @@ mod tests {
                 .all(|event| event.path != "sampling.thinking_budget"),
             "{model} {report:?}"
         );
+        assert_event(
+            &report,
+            "sampling.reasoning_effort",
+            LossAction::Preserve,
+            "messages output_config.effort",
+        );
+        if super::messages_policy(model).effort == MessagesEffort::XHighToMax {
+            let (xhigh_body, xhigh_report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.reasoning_effort = Some("xhigh".into());
+                }),
+            );
+            assert!(xhigh_body.get("thinking").is_none(), "{model} {xhigh_body}");
+            assert_eq!(
+                xhigh_body
+                    .pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("max"),
+                "{model} {xhigh_body}"
+            );
+            assert_event(
+                &xhigh_report,
+                "sampling.reasoning_effort",
+                LossAction::Degrade,
+                super::MODEL_REJECTS_EFFORT_XHIGH,
+            );
+            assert_no_preserve_effort(&xhigh_report);
+        }
     }
 
     #[test]
@@ -2673,7 +2697,7 @@ mod tests {
         let max_cell = markdown_cell(notes, "`max_reasoning_tokens`", 2);
         let generated = super::consume_max_reasoning_tokens_cell();
         assert_eq!(max_cell, generated);
-        let exact = "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Fable 5, Mythos 5, Haiku 5.5, Opus 5.5, Sonnet 5.5, Opus 5.6, and Sonnet 5.6 write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `model rejects thinking.type enabled`. Opus 4.6 and Sonnet 4.6 also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `model should use adaptive thinking`, not `model rejects thinking.type enabled`. Fable 5, Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 omit `thinking` when `include_thoughts` is false. The loss detail is `model rejects thinking.type disabled`. Sonnet 5.5 writes `thinking.type` between_tools when `include_thoughts` is false. Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Haiku 5.5, Opus 4.6, and Sonnet 4.6 still write `thinking.type` disabled. A suffix that starts with `-` is the same family, including a date. `claude-fable-5-1` and `claude-fable-5-2` are their own rows for sampling and follow Fable 5 for the thinking object. `claude-mythos-5-1` and `claude-mythos-5-2` are their own rows for sampling and follow Mythos 5 for the thinking object. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5. `claude-opus-5-50` is not Opus 5.5 or Opus 5.6. `claude-sonnet-5-50` is not Sonnet 5.5 or Sonnet 5.6. `claude-fable-5-10` is not Fable 5.1.";
+        let exact = "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Fable 5, Mythos 5, Haiku 5.5, Opus 5.5, Sonnet 5.5, Opus 5.6, and Sonnet 5.6 write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `model rejects thinking.type enabled`. Opus 4.6 and Sonnet 4.6 also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `model should use adaptive thinking`, not `model rejects thinking.type enabled`. Fable 5, Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 omit `thinking` when `include_thoughts` is false. The loss detail is `model rejects thinking.type disabled`. Sonnet 5.5 writes `thinking.type` between_tools when `include_thoughts` is false. Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Haiku 5.5, Opus 4.6, and Sonnet 4.6 still write `thinking.type` disabled. That omit, between_tools, or disabled result holds only when `messages_thinking` is not a native `adaptive` or `between_tools` object. A suffix that starts with `-` is the same family, including a date. `claude-fable-5-1` and `claude-fable-5-2` are their own rows for sampling and follow Fable 5 for the thinking object. `claude-mythos-5-1` and `claude-mythos-5-2` are their own rows for sampling and follow Mythos 5 for the thinking object. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5. `claude-opus-5-50` is not Opus 5.5 or Opus 5.6. `claude-sonnet-5-50` is not Sonnet 5.5 or Sonnet 5.6. `claude-fable-5-10` is not Fable 5.1.";
         assert_eq!(generated, exact);
         assert!(!generated.contains("follow Opus 5 and Sonnet 5 for that thinking object"));
         for id in [
@@ -2690,13 +2714,13 @@ mod tests {
             assert!(max_cell.contains(id), "{id}");
         }
         assert!(!max_cell.contains("Opus 4.7, Opus 4.8, Opus 5, and Sonnet 5 write"));
-        let include_exact = "`thinking.type` is `enabled`, `adaptive`, `between_tools`, or `disabled`. Fable 5, Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 omit the object instead of writing `disabled` (`model rejects thinking.type disabled`). Sonnet 5.5 writes `thinking.type` between_tools instead of `disabled`. Fable 5.1, Fable 5.2, Mythos 5.1, and Mythos 5.2 follow Fable 5 and Mythos 5 for that object.";
+        let include_exact = "`thinking.type` is `enabled`, `adaptive`, `between_tools`, or `disabled`. Fable 5, Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 omit the object instead of writing `disabled` (`model rejects thinking.type disabled`). Sonnet 5.5 writes `thinking.type` between_tools instead of `disabled`. A caller `messages_thinking` object whose type is `adaptive` or `between_tools` is copied and is not rewritten, so those results do not apply, and `include_thoughts` is dropped (`native thinking object`). Fable 5.1, Fable 5.2, Mythos 5.1, and Mythos 5.2 follow Fable 5 and Mythos 5 for that object.";
         assert_eq!(super::consume_include_thoughts_cell(), include_exact);
         assert_eq!(
             markdown_cell(notes, "`include_thoughts`", 2),
             super::consume_include_thoughts_cell()
         );
-        let effort_exact = "`output_config.effort` when the trimmed string is non-empty. It is left unset when `include_thoughts` is false and the body writes `thinking.type` disabled. Fable 5, Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 still write `output_config.effort` when `include_thoughts` is false, because they omit `thinking` instead. Sonnet 5.5 still writes `output_config.effort` when `include_thoughts` is false, because it writes `between_tools` instead of `disabled`. When Opus 4.6 and Sonnet 4.6 write the field, a trimmed effort that compares equal to `xhigh` in ASCII case-insensitive compare is written as `max`. The loss detail is `model rejects effort xhigh`. Any other effort, and any model whose effort column is blank, is written trimmed and unchanged, including `xhigh`.";
+        let effort_exact = "`output_config.effort` when the trimmed string is non-empty. It is left unset when `include_thoughts` is false and the body writes `thinking.type` disabled, or when `include_thoughts` is false and a copied native object stays `adaptive` or `between_tools` on a model that would write `disabled`, dropping effort (`thinking disabled`), while models that omit `thinking` or write `between_tools` still write effort and do not rewrite that object. Fable 5, Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 still write `output_config.effort` when `include_thoughts` is false, because they omit `thinking` instead. Sonnet 5.5 still writes `output_config.effort` when `include_thoughts` is false, because it writes `between_tools` instead of `disabled`. When Opus 4.6 and Sonnet 4.6 write the field, a trimmed effort that compares equal to `xhigh` in ASCII case-insensitive compare is written as `max`. The loss detail is `model rejects effort xhigh`. Any other effort, and any model whose effort column is blank, is written trimmed and unchanged, including `xhigh`.";
         assert_eq!(super::consume_reasoning_effort_cell(), effort_exact);
         assert_eq!(
             markdown_cell(notes, "`reasoning_effort`", 2),
@@ -3461,6 +3485,25 @@ mod tests {
     }
 
     #[test]
+    fn messages_concatenated_equal_stems_do_not_panic() {
+        let model = "claude-opus-4-6-claude-opus-4-7";
+        let policy = super::messages_policy(model);
+        assert_eq!(policy.effort, MessagesEffort::XHighToMax, "{model}");
+        let (body, _) = encode_messages(
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        let effort = body
+            .pointer("/output_config/effort")
+            .and_then(Value::as_str);
+        assert_eq!(effort, Some("max"), "{body}");
+        assert_ne!(effort, Some("xhigh"), "{body}");
+    }
+
+    #[test]
     fn messages_opus_4_6_xhigh_effort_is_max() {
         let ids = [
             "claude-opus-4-6",
@@ -3699,6 +3742,54 @@ mod tests {
             );
             assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
         }
+    }
+
+    #[test]
+    fn messages_fable_5_native_adaptive_thoughts_off_keeps_effort() {
+        let (body, report) = encode_messages(
+            "claude-fable-5",
+            IrSampling::patch(|sampling| {
+                sampling.messages_thinking = Some(json!({"type": "adaptive"}));
+                sampling.include_thoughts = Some(false);
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("high"),
+            "{body}"
+        );
+        assert_no_detail(&report, "thinking disabled");
+    }
+
+    #[test]
+    fn messages_sonnet_5_5_native_between_tools_thoughts_off_keeps_effort() {
+        let (body, report) = encode_messages(
+            "claude-sonnet-5-5",
+            IrSampling::patch(|sampling| {
+                sampling.messages_thinking = Some(json!({"type": "between_tools"}));
+                sampling.include_thoughts = Some(false);
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("between_tools"),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("xhigh"),
+            "{body}"
+        );
+        assert_no_detail(&report, "thinking disabled");
     }
 
     fn round_trip(

@@ -2344,21 +2344,31 @@ fn encode_thinking(
                 "native thinking object",
             );
         }
-        if s.reasoning_effort
+        let effort = s
+            .reasoning_effort
             .as_deref()
-            .is_some_and(|effort| !effort.trim().is_empty())
-        {
-            if s.include_thoughts == Some(false) {
-                report.record(
-                    "sampling.reasoning_effort",
-                    LossAction::Drop,
-                    "thinking disabled",
-                );
-            } else {
-                preserve_written_effort(policy.effort, s.reasoning_effort.as_deref(), report);
-            }
+            .filter(|effort| !effort.trim().is_empty());
+        if s.include_thoughts == Some(false) {
+            // The copied native object stays. Only WriteDisabled drops effort.
+            return match policy.disabled {
+                DisabledThinking::WriteDisabled => {
+                    if effort.is_some() {
+                        report.record(
+                            "sampling.reasoning_effort",
+                            LossAction::Drop,
+                            "thinking disabled",
+                        );
+                    }
+                    true
+                }
+                DisabledThinking::Omit | DisabledThinking::BetweenTools => {
+                    preserve_written_effort(policy.effort, effort, report);
+                    false
+                }
+            };
         }
-        return s.include_thoughts == Some(false);
+        preserve_written_effort(policy.effort, effort, report);
+        return false;
     }
     if s.messages_thinking.is_some() {
         report.record(
@@ -2378,6 +2388,7 @@ fn encode_thinking(
         || s.max_reasoning_tokens.is_some()
         || s.thinking_budget.is_some();
     if !want_enable {
+        preserve_written_effort(policy.effort, effort, report);
         return false;
     }
     match policy.requested {
