@@ -108,6 +108,17 @@ pub(crate) enum Gpt5Sampling {
     UnlessEffortNone,
 }
 
+/// Which gpt-5 sampling field a loss line names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gpt5SamplingLoss {
+    Temperature,
+    TopP,
+    /// Chat `logprobs` and Chat `top_logprobs`.
+    Logprobs,
+    /// Responses `top_logprobs` only.
+    TopLogprobs,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChatMaxTokens {
     Classic,
@@ -184,8 +195,12 @@ pub(crate) const MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE: &str =
     "model rejects temperature unless effort is none";
 pub(crate) const MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE: &str =
     "model rejects top_p unless effort is none";
+pub(crate) const MODEL_REJECTS_LOGPROBS: &str = "model rejects logprobs";
 pub(crate) const MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE: &str =
     "model rejects logprobs unless effort is none";
+pub(crate) const MODEL_REJECTS_TOP_LOGPROBS: &str = "model rejects top_logprobs";
+pub(crate) const MODEL_REJECTS_TOP_LOGPROBS_UNLESS_EFFORT_NONE: &str =
+    "model rejects top_logprobs unless effort is none";
 pub(crate) const MODEL_REJECTS_STOP: &str = "model rejects stop";
 pub(crate) const MODEL_REJECTS_PRESENCE_PENALTY: &str = "model rejects presence_penalty";
 pub(crate) const MODEL_REJECTS_FREQUENCY_PENALTY: &str = "model rejects frequency_penalty";
@@ -410,6 +425,32 @@ pub(crate) fn gpt5_sampling_params_rejected(model: &str, effort: Option<&str>) -
                 Some(text) => !text.eq_ignore_ascii_case("none"),
                 None => false,
             }
+        }
+    }
+}
+
+/// Loss line for a rejected gpt-5 sampling field.
+///
+/// [`Gpt5Sampling::Always`] does not say effort none keeps the field.
+/// [`Gpt5Sampling::UnlessEffortNone`] does. Responses `top_logprobs` names
+/// that key. Chat logprobs, including Chat `top_logprobs`, use [`Gpt5SamplingLoss::Logprobs`].
+pub(crate) fn gpt5_sampling_loss_detail(model: &str, field: Gpt5SamplingLoss) -> &'static str {
+    match (gpt5_sampling_from_rows(MATRIX, model), field) {
+        (Gpt5Sampling::Always, Gpt5SamplingLoss::Temperature) => MODEL_REJECTS_TEMPERATURE,
+        (Gpt5Sampling::Always, Gpt5SamplingLoss::TopP) => MODEL_REJECTS_TOP_P,
+        (Gpt5Sampling::Always, Gpt5SamplingLoss::Logprobs) => MODEL_REJECTS_LOGPROBS,
+        (Gpt5Sampling::Always, Gpt5SamplingLoss::TopLogprobs) => MODEL_REJECTS_TOP_LOGPROBS,
+        (Gpt5Sampling::UnlessEffortNone | Gpt5Sampling::Allow, Gpt5SamplingLoss::Temperature) => {
+            MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE
+        }
+        (Gpt5Sampling::UnlessEffortNone | Gpt5Sampling::Allow, Gpt5SamplingLoss::TopP) => {
+            MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE
+        }
+        (Gpt5Sampling::UnlessEffortNone | Gpt5Sampling::Allow, Gpt5SamplingLoss::Logprobs) => {
+            MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE
+        }
+        (Gpt5Sampling::UnlessEffortNone | Gpt5Sampling::Allow, Gpt5SamplingLoss::TopLogprobs) => {
+            MODEL_REJECTS_TOP_LOGPROBS_UNLESS_EFFORT_NONE
         }
     }
 }
@@ -2461,15 +2502,15 @@ mod tests {
         let (body, report) = chat_logprobs(model, effort);
         assert!(body.get("logprobs").is_none(), "{model} {body}");
         assert!(body.get("top_logprobs").is_none(), "{model} {body}");
-        assert!(
-            has_event(
-                &report,
-                "sampling.logprobs",
-                LossAction::Drop,
-                super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE
-            ),
-            "{model} {report:?}"
-        );
+        let detail = super::gpt5_sampling_loss_detail(model, super::Gpt5SamplingLoss::Logprobs);
+        assert_event(&report, "sampling.logprobs", LossAction::Drop, detail);
+        assert_event(&report, "sampling.top_logprobs", LossAction::Drop, detail);
+        let other = if detail == super::MODEL_REJECTS_LOGPROBS {
+            super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE
+        } else {
+            super::MODEL_REJECTS_LOGPROBS
+        };
+        assert_no_detail(&report, other);
     }
 
     fn assert_chat_logprobs_kept(model: &str, effort: Option<&str>) {
@@ -2498,35 +2539,67 @@ mod tests {
         for model in ["gpt-5", "sxs-gpt-5"] {
             assert_chat_logprobs_omitted(model, None);
             assert_chat_logprobs_omitted(model, Some("none"));
-            let (body, report) = responses_sampling(model, None);
+            let (body, report) = responses_sampling(model, Some("none"));
             assert!(body.get("temperature").is_none(), "{model} {body}");
             assert!(body.get("top_p").is_none(), "{model} {body}");
-            assert!(
-                has_event(
-                    &report,
-                    "sampling.temperature",
-                    LossAction::Drop,
-                    super::MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE
-                ),
-                "{model} {report:?}"
+            assert_event(
+                &report,
+                "sampling.temperature",
+                LossAction::Drop,
+                super::MODEL_REJECTS_TEMPERATURE,
             );
-            assert!(
-                has_event(
-                    &report,
-                    "sampling.top_p",
-                    LossAction::Drop,
-                    super::MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE
-                ),
-                "{model}"
+            assert_event(
+                &report,
+                "sampling.top_p",
+                LossAction::Drop,
+                super::MODEL_REJECTS_TOP_P,
+            );
+            assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE);
+            assert_no_detail(&report, super::MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE);
+            let (logs, logs_report) = encode_on(
+                Wire::Responses,
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.reasoning_effort = Some("none".into());
+                    sampling.top_logprobs = Some(2);
+                }),
+            );
+            assert!(logs.get("top_logprobs").is_none(), "{model} {logs}");
+            assert_event(
+                &logs_report,
+                "sampling.top_logprobs",
+                LossAction::Drop,
+                super::MODEL_REJECTS_TOP_LOGPROBS,
+            );
+            assert_no_detail(
+                &logs_report,
+                super::MODEL_REJECTS_TOP_LOGPROBS_UNLESS_EFFORT_NONE,
+            );
+            assert_no_detail(
+                &logs_report,
+                super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
             );
         }
         for model in ["gpt-5.1", "sxs-gpt-5.1"] {
             assert_chat_logprobs_omitted(model, Some("low"));
             assert_chat_logprobs_kept(model, Some("none"));
             assert_chat_logprobs_kept(model, None);
-            let (low_body, _) = responses_sampling(model, Some("low"));
+            let (low_body, low_report) = responses_sampling(model, Some("low"));
             assert!(low_body.get("temperature").is_none(), "{model} {low_body}");
             assert!(low_body.get("top_p").is_none(), "{model}");
+            assert_event(
+                &low_report,
+                "sampling.temperature",
+                LossAction::Drop,
+                super::MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE,
+            );
+            assert_event(
+                &low_report,
+                "sampling.top_p",
+                LossAction::Drop,
+                super::MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE,
+            );
+            assert_no_detail(&low_report, super::MODEL_REJECTS_TEMPERATURE);
             for effort in [Some("none"), None] {
                 let (body, report) = responses_sampling(model, effort);
                 assert!(near(&body, "temperature", 0.2), "{model} {effort:?} {body}");
@@ -4223,6 +4296,9 @@ mod tests {
             Some("high"),
             "{model} {body}"
         );
+        assert!(body.get("temperature").is_none(), "{model} {body}");
+        assert!(body.get("top_p").is_none(), "{model} {body}");
+        assert!(body.get("top_k").is_none(), "{model} {body}");
         assert_three_rejects(&report);
         let (off, off_report) = encode_messages(
             model,
@@ -4239,6 +4315,9 @@ mod tests {
             "{model} {off}"
         );
         assert!(off.pointer("/output_config/effort").is_none(), "{model}");
+        assert!(off.get("temperature").is_none(), "{model} {off}");
+        assert!(off.get("top_p").is_none(), "{model} {off}");
+        assert!(off.get("top_k").is_none(), "{model} {off}");
         assert_three_rejects(&off_report);
     }
 
@@ -4315,20 +4394,29 @@ mod tests {
             assert_no_detail(&report, "thinking omits temperature");
         }
         for model in ["claude-opus-4-70", "claude-haiku-5-50"] {
-            let (body, report) = encode_messages(model, sampling_fields(true));
+            let (body, report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.include_thoughts = Some(false);
+                    sampling.temperature = Some(0.2);
+                    sampling.top_k = Some(5);
+                }),
+            );
             assert_eq!(
                 body.pointer("/thinking/type").and_then(Value::as_str),
-                Some("enabled"),
+                Some("disabled"),
                 "{model} {body}"
             );
-            assert!(body.get("temperature").is_none(), "{model} {body}");
-            assert_event(
-                &report,
-                "sampling.temperature",
-                LossAction::Drop,
-                "thinking omits temperature",
+            assert!(near(&body, "temperature", 0.2), "{model} {body}");
+            assert_eq!(
+                body.get("top_k").and_then(Value::as_u64),
+                Some(5),
+                "{model} {body}"
             );
             assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+            assert_no_detail(&report, super::MODEL_REJECTS_TOP_P);
+            assert_no_detail(&report, super::MODEL_REJECTS_TOP_K);
+            assert_no_detail(&report, "thinking omits temperature");
         }
     }
 
@@ -4368,8 +4456,10 @@ mod tests {
             &report,
             "sampling.top_logprobs",
             LossAction::Drop,
-            super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
+            super::MODEL_REJECTS_TOP_LOGPROBS_UNLESS_EFFORT_NONE,
         );
+        assert_no_detail(&report, super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE);
+        assert_no_detail(&report, super::MODEL_REJECTS_TOP_LOGPROBS);
     }
 
     #[test]
@@ -4390,6 +4480,10 @@ mod tests {
         assert_eq!(body.get("top_logprobs").and_then(Value::as_u64), Some(2));
         assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE);
         assert_no_detail(&report, super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE);
+        assert_no_detail(
+            &report,
+            super::MODEL_REJECTS_TOP_LOGPROBS_UNLESS_EFFORT_NONE,
+        );
     }
 
     #[test]
@@ -4444,6 +4538,12 @@ mod tests {
             );
             assert_event(
                 &report,
+                "sampling.top_logprobs",
+                LossAction::Drop,
+                super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
+            );
+            assert_event(
+                &report,
                 "sampling.temperature",
                 LossAction::Drop,
                 "o-series and gpt-5 Chat Completions reject temperature",
@@ -4459,9 +4559,11 @@ mod tests {
             );
             let (unset, unset_report) = chat_logprobs(model, None);
             assert_eq!(unset.get("logprobs").and_then(Value::as_bool), Some(true));
+            assert_eq!(unset.get("top_logprobs").and_then(Value::as_u64), Some(2));
             assert!(
                 unset_report.events.iter().all(|event| {
-                    event.path != "sampling.logprobs" || event.action != LossAction::Drop
+                    (event.path != "sampling.logprobs" && event.path != "sampling.top_logprobs")
+                        || event.action != LossAction::Drop
                 }),
                 "{model} {unset_report:?}"
             );
@@ -4838,6 +4940,8 @@ mod tests {
                 "{model} {body}"
             );
             assert!(body.get("stop").is_none(), "{model} {body}");
+            assert!(body.get("presence_penalty").is_none(), "{model} {body}");
+            assert!(body.get("frequency_penalty").is_none(), "{model} {body}");
             assert_event(&report, "sampling.stop", LossAction::Drop, "no slot");
             assert_event(
                 &report,
@@ -4852,6 +4956,8 @@ mod tests {
                 "no slot",
             );
             assert_no_detail(&report, super::MODEL_REJECTS_STOP);
+            assert_no_detail(&report, super::MODEL_REJECTS_PRESENCE_PENALTY);
+            assert_no_detail(&report, super::MODEL_REJECTS_FREQUENCY_PENALTY);
             assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
             assert_no_detail(&report, super::MODEL_REJECTS_THINKING_LEVEL_XHIGH);
         }

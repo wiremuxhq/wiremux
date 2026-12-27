@@ -1496,17 +1496,13 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     let reject_gpt5_sampling =
         super::gpt5_sampling_params_rejected(&ir.model, s.reasoning_effort.as_deref());
     if reject_gpt5_sampling && (s.logprobs == Some(true) || s.top_logprobs.is_some()) {
-        report.record(
-            "sampling.logprobs",
-            LossAction::Drop,
-            super::matrix::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
+        let detail = super::matrix::gpt5_sampling_loss_detail(
+            &ir.model,
+            super::matrix::Gpt5SamplingLoss::Logprobs,
         );
+        report.record("sampling.logprobs", LossAction::Drop, detail);
         if s.top_logprobs.is_some() {
-            report.record(
-                "sampling.top_logprobs",
-                LossAction::Drop,
-                super::matrix::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
-            );
+            report.record("sampling.top_logprobs", LossAction::Drop, detail);
         }
     } else {
         if s.logprobs == Some(true) || s.top_logprobs.is_some() {

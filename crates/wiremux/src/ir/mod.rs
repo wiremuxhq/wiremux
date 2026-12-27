@@ -89,12 +89,17 @@ pub struct IrSampling {
     /// Chat omits logprobs for gpt-5, gpt-5-mini, and gpt-5-nano, and for
     /// gpt-5.1, gpt-5.2, and gpt-5.4 unless reasoning effort is none.
     /// Responses does the same for temperature, top_p, and top_logprobs.
-    /// The loss details are `model rejects temperature unless effort is none`,
-    /// `model rejects top_p unless effort is none`, and
-    /// `model rejects logprobs unless effort is none`. A hyphen before
-    /// those gpt-5 ids is the same rule. gpt-5.1 is not the always-drop
-    /// rule. `gpt-5.40` is not gpt-5.4. Ids that start with `gpt-5-20`
-    /// follow the always-drop gpt-5 sampling rule.
+    /// An unless-effort row uses `model rejects temperature unless effort is none`,
+    /// `model rejects top_p unless effort is none`,
+    /// `model rejects logprobs unless effort is none`, and
+    /// `model rejects top_logprobs unless effort is none`.
+    /// An always-drop row uses `model rejects temperature`,
+    /// `model rejects top_p`, `model rejects logprobs`, and
+    /// `model rejects top_logprobs`. Effort none does not restore those
+    /// fields. A hyphen before those gpt-5 ids is the same rule.
+    /// gpt-5.1 is not the always-drop rule. `gpt-5.40` is not gpt-5.4.
+    /// Ids that start with `gpt-5-20` follow the always-drop gpt-5
+    /// sampling rule.
     pub max_tokens: Option<u32>,
     /// Chat omits stop for o3 and o4-mini, including a `-` immediately
     /// before that id on the leaf. `o3-mini` still sends stop, including
