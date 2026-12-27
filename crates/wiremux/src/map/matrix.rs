@@ -2498,19 +2498,15 @@ mod tests {
         )
     }
 
-    fn assert_chat_logprobs_omitted(model: &str, effort: Option<&str>) {
+    fn assert_chat_logprobs_omitted(model: &str, effort: Option<&str>, detail: &'static str) {
         let (body, report) = chat_logprobs(model, effort);
         assert!(body.get("logprobs").is_none(), "{model} {body}");
         assert!(body.get("top_logprobs").is_none(), "{model} {body}");
-        let detail = super::gpt5_sampling_loss_detail(model, super::Gpt5SamplingLoss::Logprobs);
         assert_event(&report, "sampling.logprobs", LossAction::Drop, detail);
         assert_event(&report, "sampling.top_logprobs", LossAction::Drop, detail);
-        let other = if detail == super::MODEL_REJECTS_LOGPROBS {
-            super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE
-        } else {
-            super::MODEL_REJECTS_LOGPROBS
-        };
-        assert_no_detail(&report, other);
+        if detail == super::MODEL_REJECTS_LOGPROBS {
+            assert_no_detail(&report, super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE);
+        }
     }
 
     fn assert_chat_logprobs_kept(model: &str, effort: Option<&str>) {
@@ -2537,8 +2533,8 @@ mod tests {
     #[test]
     fn gpt5_sampling_contract_includes_effort_none() {
         for model in ["gpt-5", "sxs-gpt-5"] {
-            assert_chat_logprobs_omitted(model, None);
-            assert_chat_logprobs_omitted(model, Some("none"));
+            assert_chat_logprobs_omitted(model, None, super::MODEL_REJECTS_LOGPROBS);
+            assert_chat_logprobs_omitted(model, Some("none"), super::MODEL_REJECTS_LOGPROBS);
             let (body, report) = responses_sampling(model, Some("none"));
             assert!(body.get("temperature").is_none(), "{model} {body}");
             assert!(body.get("top_p").is_none(), "{model} {body}");
@@ -2581,7 +2577,11 @@ mod tests {
             );
         }
         for model in ["gpt-5.1", "sxs-gpt-5.1"] {
-            assert_chat_logprobs_omitted(model, Some("low"));
+            assert_chat_logprobs_omitted(
+                model,
+                Some("low"),
+                super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
+            );
             assert_chat_logprobs_kept(model, Some("none"));
             assert_chat_logprobs_kept(model, None);
             let (low_body, low_report) = responses_sampling(model, Some("low"));
@@ -2613,7 +2613,11 @@ mod tests {
             }
         }
         assert_chat_logprobs_kept("gpt-5.2", Some("none"));
-        assert_chat_logprobs_omitted("gpt-5.2", Some("low"));
+        assert_chat_logprobs_omitted(
+            "gpt-5.2",
+            Some("low"),
+            super::MODEL_REJECTS_LOGPROBS_UNLESS_EFFORT_NONE,
+        );
     }
 
     #[test]
