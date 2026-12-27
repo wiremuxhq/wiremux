@@ -308,12 +308,11 @@ fn row_matches(row: &MatrixRow, model: &str) -> bool {
 
 fn resolve<T, F>(rows: &[MatrixRow], model: &str, pick: F) -> Option<T>
 where
-    T: Copy + PartialEq,
+    T: Copy,
     F: Fn(&MatrixRow) -> Option<T>,
 {
     let mut best_len = 0;
     let mut best: Option<T> = None;
-    let mut tie = false;
     for row in rows {
         if matches!(row.status, RowStatus::Gap { .. }) {
             continue;
@@ -325,17 +324,13 @@ where
             continue;
         }
         let len = row.stem.len();
+        // A longer stem wins. Equal length keeps the earlier row so a
+        // request still encodes when two contract rows match.
         if best.is_none() || len > best_len {
             best = Some(value);
             best_len = len;
-            tie = false;
-        } else if len == best_len && best != Some(value) {
-            // Same-length disagreement is not a shipped row. Keep the
-            // earlier contract row so a request still encodes.
-            tie = true;
         }
     }
-    debug_assert!(!tie, "matrix contract rows tie on stem length");
     best
 }
 
@@ -3487,6 +3482,25 @@ mod tests {
             assert!(near(&off, "temperature", 0.2), "{model} {off}");
             assert_no_detail(&off_report, super::MODEL_REJECTS_TEMPERATURE);
         }
+    }
+
+    #[test]
+    fn messages_concatenated_equal_stems_do_not_panic() {
+        let model = "claude-opus-4-6-claude-opus-4-7";
+        let policy = super::messages_policy(model);
+        assert_eq!(policy.effort, MessagesEffort::XHighToMax, "{model}");
+        let (body, _) = encode_messages(
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        let effort = body
+            .pointer("/output_config/effort")
+            .and_then(Value::as_str);
+        assert_eq!(effort, Some("max"), "{body}");
+        assert_ne!(effort, Some("xhigh"), "{body}");
     }
 
     #[test]
