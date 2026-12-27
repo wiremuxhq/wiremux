@@ -38,6 +38,25 @@ pub(crate) struct MessagesColumns {
     pub requested: Option<RequestedThinking>,
     pub disabled: Option<DisabledThinking>,
     pub tool: Option<ToolChoicePolicy>,
+    /// `None`: this row does not speak. Resolved default is `Keep`.
+    pub sampling: Option<MessagesSampling>,
+    /// `None`: this row does not speak. Resolved default is `PassThrough`.
+    pub effort: Option<MessagesEffort>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MessagesSampling {
+    Keep,
+    /// Drop set `temperature`, `top_p`, and `top_k`.
+    Reject,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MessagesEffort {
+    PassThrough,
+    /// Trimmed effort equal to `xhigh` in ASCII case-insensitive compare
+    /// is written as `max` when effort is written.
+    XHighToMax,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +78,8 @@ pub(crate) enum DisabledThinking {
     /// No `thinking` key. Drop `sampling.include_thoughts` with
     /// [`MODEL_REJECTS_DISABLED_THINKING`]. Keep `output_config.effort`.
     Omit,
+    /// `{"type":"between_tools"}`. Keep `output_config.effort`, including `xhigh`.
+    BetweenTools,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,12 +157,36 @@ pub(crate) struct MessagesPolicy {
     pub requested: RequestedThinking,
     pub disabled: DisabledThinking,
     pub tool: ToolChoicePolicy,
+    pub sampling: MessagesSampling,
+    pub effort: MessagesEffort,
 }
 
 pub(crate) const MODEL_REJECTS_ENABLED_THINKING: &str = "model rejects thinking.type enabled";
 pub(crate) const MODEL_SHOULD_USE_ADAPTIVE_THINKING: &str = "model should use adaptive thinking";
 pub(crate) const MODEL_REJECTS_DISABLED_THINKING: &str = "model rejects thinking.type disabled";
 pub(crate) const MODEL_FORCES_TOOL_CHOICE_AUTO: &str = "model forces tool_choice auto";
+pub(crate) const MODEL_REJECTS_TEMPERATURE: &str = "model rejects temperature";
+pub(crate) const MODEL_REJECTS_TOP_P: &str = "model rejects top_p";
+pub(crate) const MODEL_REJECTS_TOP_K: &str = "model rejects top_k";
+pub(crate) const MODEL_REJECTS_EFFORT_XHIGH: &str = "model rejects effort xhigh";
+pub(crate) const BETWEEN_TOOLS_OMITS_BUDGET: &str = "between_tools omits thinking budget";
+
+pub(crate) enum EffortWrite<'a> {
+    AsIs(&'a str),
+    MaxForXHigh,
+}
+
+pub(crate) fn messages_effort_write<'a>(
+    policy: MessagesEffort,
+    effort: &'a str,
+) -> EffortWrite<'a> {
+    let trimmed = effort.trim();
+    if policy == MessagesEffort::XHighToMax && trimmed.eq_ignore_ascii_case("xhigh") {
+        EffortWrite::MaxForXHigh
+    } else {
+        EffortWrite::AsIs(trimmed)
+    }
+}
 
 pub(crate) const GEMINI_THINKING_LEVELS: &[&str] = &["low", "medium", "high", "minimal", "xhigh"];
 
@@ -168,6 +213,21 @@ pub(crate) const NON_MATCHES: &[&str] = &[
     "claude-haiku-50",
     "claude-haiku-5",
     "claude-haiku-5-50",
+    "myclaude-opus-5-6",
+    "myclaude-sonnet-5-6",
+    "myclaude-fable-5-2",
+    "claude-opus-4-6extra",
+    "claude-sonnet-4-6extra",
+];
+
+#[cfg(test)]
+pub(crate) const SHORTER_ROW_IDS: &[(&str, &str)] = &[
+    ("claude-opus-5-50", "claude-opus-5"),
+    ("claude-sonnet-5-50", "claude-sonnet-5"),
+    ("claude-fable-5-10", "claude-fable-5"),
+    ("claude-fable-5-1extra", "claude-fable-5"),
+    ("claude-mythos-5-10", "claude-mythos-5"),
+    ("claude-opus-5-6extra", "claude-opus-5"),
 ];
 
 fn messages_model_stem(model: &str) -> String {
@@ -290,6 +350,10 @@ pub(crate) fn messages_policy_from(rows: &[MatrixRow], model: &str) -> MessagesP
         disabled: resolve(rows, model, |row| row.messages.disabled)
             .unwrap_or(DisabledThinking::WriteDisabled),
         tool: resolve(rows, model, |row| row.messages.tool).unwrap_or(ToolChoicePolicy::Keep),
+        sampling: resolve(rows, model, |row| row.messages.sampling)
+            .unwrap_or(MessagesSampling::Keep),
+        effort: resolve(rows, model, |row| row.messages.effort)
+            .unwrap_or(MessagesEffort::PassThrough),
     }
 }
 
@@ -368,6 +432,8 @@ const fn messages_row(
             requested: Some(requested),
             disabled: Some(disabled),
             tool: Some(tool),
+            sampling: None,
+            effort: None,
         },
         chat_stop: None,
         gpt5_sampling: None,
@@ -386,6 +452,16 @@ const fn tracked(mut row: MatrixRow, tracks: &'static [u32]) -> MatrixRow {
 
 const fn probed(mut row: MatrixRow, extra_probes: &'static [&'static str]) -> MatrixRow {
     row.extra_probes = extra_probes;
+    row
+}
+
+const fn with_sampling(mut row: MatrixRow, sampling: MessagesSampling) -> MatrixRow {
+    row.messages.sampling = Some(sampling);
+    row
+}
+
+const fn with_effort(mut row: MatrixRow, effort: MessagesEffort) -> MatrixRow {
+    row.messages.effort = Some(effort);
     row
 }
 
@@ -408,6 +484,8 @@ const fn openai_row(
             requested: None,
             disabled: None,
             tool: None,
+            sampling: None,
+            effort: None,
         },
         chat_stop,
         gpt5_sampling,
@@ -431,6 +509,8 @@ const fn gemini_budget_row(tracks: &'static [u32]) -> MatrixRow {
             requested: None,
             disabled: None,
             tool: None,
+            sampling: None,
+            effort: None,
         },
         chat_stop: None,
         gpt5_sampling: None,
@@ -496,27 +576,24 @@ const MATRIX: &[MatrixRow] = &[
     ),
     probed(
         tracked(
-            messages_row(
-                "claude-fable-5",
-                "Fable 5",
-                5,
-                true,
-                RequestedThinking::AdaptiveRejectManual,
-                DisabledThinking::Omit,
-                ToolChoicePolicy::ForceAuto,
+            with_sampling(
+                messages_row(
+                    "claude-fable-5",
+                    "Fable 5",
+                    5,
+                    true,
+                    RequestedThinking::AdaptiveRejectManual,
+                    DisabledThinking::Omit,
+                    ToolChoicePolicy::ForceAuto,
+                ),
+                MessagesSampling::Keep,
             ),
             &[856],
         ),
-        &[
-            "claude-fable-5-1",
-            "claude-fable-5-2",
-            "sxs-claude-fable-5-1",
-            "publishers/anthropic/models/claude-fable-5-1@20260101",
-            "CLAUDE-FABLE-5",
-        ],
+        &["CLAUDE-FABLE-5"],
     ),
-    probed(
-        tracked(
+    tracked(
+        with_sampling(
             messages_row(
                 "claude-mythos-5",
                 "Mythos 5",
@@ -526,13 +603,9 @@ const MATRIX: &[MatrixRow] = &[
                 DisabledThinking::Omit,
                 ToolChoicePolicy::ForceAuto,
             ),
-            &[856],
+            MessagesSampling::Keep,
         ),
-        &[
-            "claude-mythos-5-1",
-            "claude-mythos-5-2",
-            "claude-mythos-5-1-20260101",
-        ],
+        &[856],
     ),
     tracked(
         messages_row(
@@ -547,28 +620,34 @@ const MATRIX: &[MatrixRow] = &[
         &[857],
     ),
     tracked(
-        messages_row(
-            "claude-opus-4-6",
-            "Opus 4.6",
-            8,
-            true,
-            RequestedThinking::AdaptiveDeprecatedBudget,
-            DisabledThinking::WriteDisabled,
-            ToolChoicePolicy::Keep,
+        with_effort(
+            messages_row(
+                "claude-opus-4-6",
+                "Opus 4.6",
+                8,
+                true,
+                RequestedThinking::AdaptiveDeprecatedBudget,
+                DisabledThinking::WriteDisabled,
+                ToolChoicePolicy::Keep,
+            ),
+            MessagesEffort::XHighToMax,
         ),
-        &[858],
+        &[858, 867],
     ),
     tracked(
-        messages_row(
-            "claude-sonnet-4-6",
-            "Sonnet 4.6",
-            9,
-            true,
-            RequestedThinking::AdaptiveDeprecatedBudget,
-            DisabledThinking::WriteDisabled,
-            ToolChoicePolicy::Keep,
+        with_effort(
+            messages_row(
+                "claude-sonnet-4-6",
+                "Sonnet 4.6",
+                9,
+                true,
+                RequestedThinking::AdaptiveDeprecatedBudget,
+                DisabledThinking::WriteDisabled,
+                ToolChoicePolicy::Keep,
+            ),
+            MessagesEffort::XHighToMax,
         ),
-        &[858],
+        &[858, 867],
     ),
     probed(
         tracked(
@@ -576,29 +655,125 @@ const MATRIX: &[MatrixRow] = &[
                 "claude-opus-5-5",
                 "Opus 5.5",
                 10,
-                false,
+                true,
                 RequestedThinking::AdaptiveRejectManual,
-                DisabledThinking::WriteDisabled,
+                DisabledThinking::Omit,
                 ToolChoicePolicy::ForceAuto,
             ),
-            &[823],
+            &[823, 865],
         ),
         &["CLAUDE-OPUS-5-5", "claude-opus-5-5@20260101"],
     ),
     probed(
         tracked(
-            messages_row(
-                "claude-sonnet-5-5",
-                "Sonnet 5.5",
-                11,
-                false,
-                RequestedThinking::AdaptiveRejectManual,
-                DisabledThinking::WriteDisabled,
-                ToolChoicePolicy::ForceAuto,
+            with_sampling(
+                messages_row(
+                    "claude-sonnet-5-5",
+                    "Sonnet 5.5",
+                    11,
+                    true,
+                    RequestedThinking::AdaptiveRejectManual,
+                    DisabledThinking::BetweenTools,
+                    ToolChoicePolicy::ForceAuto,
+                ),
+                MessagesSampling::Reject,
             ),
-            &[823],
+            &[823, 865],
         ),
         &["us.anthropic.claude-sonnet-5-5-v1:0"],
+    ),
+    tracked(
+        with_sampling(
+            messages_row(
+                "claude-opus-5-6",
+                "Opus 5.6",
+                12,
+                true,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::Omit,
+                ToolChoicePolicy::ForceAuto,
+            ),
+            MessagesSampling::Reject,
+        ),
+        &[865],
+    ),
+    tracked(
+        with_sampling(
+            messages_row(
+                "claude-sonnet-5-6",
+                "Sonnet 5.6",
+                13,
+                true,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::Omit,
+                ToolChoicePolicy::ForceAuto,
+            ),
+            MessagesSampling::Reject,
+        ),
+        &[865],
+    ),
+    probed(
+        tracked(
+            with_sampling(
+                messages_row(
+                    "claude-fable-5-1",
+                    "Fable 5.1",
+                    14,
+                    false,
+                    RequestedThinking::AdaptiveRejectManual,
+                    DisabledThinking::Omit,
+                    ToolChoicePolicy::ForceAuto,
+                ),
+                MessagesSampling::Reject,
+            ),
+            &[866],
+        ),
+        &["publishers/anthropic/models/claude-fable-5-1@20260101"],
+    ),
+    tracked(
+        with_sampling(
+            messages_row(
+                "claude-fable-5-2",
+                "Fable 5.2",
+                15,
+                false,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::Omit,
+                ToolChoicePolicy::ForceAuto,
+            ),
+            MessagesSampling::Reject,
+        ),
+        &[866],
+    ),
+    tracked(
+        with_sampling(
+            messages_row(
+                "claude-mythos-5-1",
+                "Mythos 5.1",
+                16,
+                false,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::Omit,
+                ToolChoicePolicy::ForceAuto,
+            ),
+            MessagesSampling::Reject,
+        ),
+        &[866],
+    ),
+    tracked(
+        with_sampling(
+            messages_row(
+                "claude-mythos-5-2",
+                "Mythos 5.2",
+                17,
+                false,
+                RequestedThinking::AdaptiveRejectManual,
+                DisabledThinking::Omit,
+                ToolChoicePolicy::ForceAuto,
+            ),
+            MessagesSampling::Reject,
+        ),
+        &[866],
     ),
     openai_row(
         "o3",
@@ -723,6 +898,11 @@ fn consume_doc_names(pred: impl Fn(&MatrixRow) -> bool) -> Vec<String> {
 }
 
 #[cfg(test)]
+fn between_tools_names() -> Vec<String> {
+    consume_doc_names(|row| row.messages.disabled == Some(DisabledThinking::BetweenTools))
+}
+
+#[cfg(test)]
 fn consume_max_reasoning_tokens_cell() -> String {
     let reject = english_list(&consume_doc_names(|row| {
         row.messages.requested == Some(RequestedThinking::AdaptiveRejectManual)
@@ -733,11 +913,18 @@ fn consume_max_reasoning_tokens_cell() -> String {
     let omit = english_list(&consume_doc_names(|row| {
         row.messages.disabled == Some(DisabledThinking::Omit)
     }));
+    let between_names = between_tools_names();
+    let between = english_list(&between_names);
+    let between_verb = if between_names.len() == 1 {
+        "writes"
+    } else {
+        "write"
+    };
     let still_disabled = english_list(&consume_doc_names(|row| {
         row.messages.disabled == Some(DisabledThinking::WriteDisabled)
     }));
     format!(
-        "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). {reject} write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `{MODEL_REJECTS_ENABLED_THINKING}`. Opus 5.5 and Sonnet 5.5 follow Opus 5 and Sonnet 5 for that thinking object. {deprecated} also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `{MODEL_SHOULD_USE_ADAPTIVE_THINKING}`, not `{MODEL_REJECTS_ENABLED_THINKING}`. {omit} omit `thinking` when `include_thoughts` is false. The loss detail is `{MODEL_REJECTS_DISABLED_THINKING}`. {still_disabled} still write `thinking.type` disabled. A suffix that starts with `-` is the same family, including a date and the ids `claude-fable-5-1`, `claude-fable-5-2`, `claude-mythos-5-1`, and `claude-mythos-5-2`. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5."
+        "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). {reject} write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `{MODEL_REJECTS_ENABLED_THINKING}`. {deprecated} also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `{MODEL_SHOULD_USE_ADAPTIVE_THINKING}`, not `{MODEL_REJECTS_ENABLED_THINKING}`. {omit} omit `thinking` when `include_thoughts` is false. The loss detail is `{MODEL_REJECTS_DISABLED_THINKING}`. {between} {between_verb} `thinking.type` between_tools when `include_thoughts` is false. {still_disabled} still write `thinking.type` disabled. A suffix that starts with `-` is the same family, including a date. `claude-fable-5-1` and `claude-fable-5-2` are their own rows for sampling and follow Fable 5 for the thinking object. `claude-mythos-5-1` and `claude-mythos-5-2` are their own rows for sampling and follow Mythos 5 for the thinking object. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5. `claude-opus-5-50` is not Opus 5.5 or Opus 5.6. `claude-sonnet-5-50` is not Sonnet 5.5 or Sonnet 5.6. `claude-fable-5-10` is not Fable 5.1."
     )
 }
 
@@ -746,8 +933,15 @@ fn consume_include_thoughts_cell() -> String {
     let omit = english_list(&consume_doc_names(|row| {
         row.messages.disabled == Some(DisabledThinking::Omit)
     }));
+    let between_names = between_tools_names();
+    let between = english_list(&between_names);
+    let between_verb = if between_names.len() == 1 {
+        "writes"
+    } else {
+        "write"
+    };
     format!(
-        "`thinking.type` is `enabled`, `adaptive`, or `disabled`. {omit} omit the object instead of writing `disabled` (`{MODEL_REJECTS_DISABLED_THINKING}`)."
+        "`thinking.type` is `enabled`, `adaptive`, `between_tools`, or `disabled`. {omit} omit the object instead of writing `disabled` (`{MODEL_REJECTS_DISABLED_THINKING}`). {between} {between_verb} `thinking.type` between_tools instead of `disabled`. Fable 5.1, Fable 5.2, Mythos 5.1, and Mythos 5.2 follow Fable 5 and Mythos 5 for that object."
     )
 }
 
@@ -756,8 +950,18 @@ fn consume_reasoning_effort_cell() -> String {
     let omit = english_list(&consume_doc_names(|row| {
         row.messages.disabled == Some(DisabledThinking::Omit)
     }));
+    let between_names = between_tools_names();
+    let between = english_list(&between_names);
+    let (still_verb, because) = if between_names.len() == 1 {
+        ("writes", "it writes")
+    } else {
+        ("write", "they write")
+    };
+    let xhigh = english_list(&consume_doc_names(|row| {
+        row.messages.effort == Some(MessagesEffort::XHighToMax)
+    }));
     format!(
-        "`output_config.effort` when the trimmed string is non-empty. It is left unset when `include_thoughts` is false and the body writes `thinking.type` disabled. {omit} still write `output_config.effort` when `include_thoughts` is false, because they omit `thinking` instead."
+        "`output_config.effort` when the trimmed string is non-empty. It is left unset when `include_thoughts` is false and the body writes `thinking.type` disabled. {omit} still write `output_config.effort` when `include_thoughts` is false, because they omit `thinking` instead. {between} still {still_verb} `output_config.effort` when `include_thoughts` is false, because {because} `between_tools` instead of `disabled`. When {xhigh} write the field, a trimmed effort that compares equal to `xhigh` in ASCII case-insensitive compare is written as `max`. The loss detail is `{MODEL_REJECTS_EFFORT_XHIGH}`. Any other effort, and any model whose effort column is blank, is written trimmed and unchanged, including `xhigh`."
     )
 }
 
@@ -769,8 +973,10 @@ fn label_or<'a, T>(value: Option<T>, label: fn(T) -> &'a str) -> &'a str {
 #[cfg(test)]
 fn render_model_matrix_markdown() -> String {
     let mut lines = vec![
-        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Chat stop | GPT-5 sampling | Gemini thinking | Chat max tokens | Status | Tracks |".to_string(),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
+        "A blank Messages sampling cell means keep. A blank Messages effort cell means write the trimmed effort unchanged.".to_string(),
+        String::new(),
+        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | GPT-5 sampling | Gemini thinking | Chat max tokens | Status | Tracks |".to_string(),
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
     ];
     for row in MATRIX {
         let tracks = row
@@ -780,13 +986,15 @@ fn render_model_matrix_markdown() -> String {
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             row.stem,
             norm_label(row.norm),
             match_label(row.kind),
             label_or(row.messages.requested, requested_label),
             label_or(row.messages.disabled, disabled_label),
             label_or(row.messages.tool, tool_label),
+            label_or(row.messages.sampling, messages_sampling_label),
+            label_or(row.messages.effort, effort_label),
             label_or(row.chat_stop, stop_label),
             label_or(row.gpt5_sampling, sampling_label),
             label_or(row.gemini_thinking, gemini_label),
@@ -800,6 +1008,14 @@ fn render_model_matrix_markdown() -> String {
     lines.push(String::new());
     for id in NON_MATCHES {
         lines.push(format!("- `{id}`"));
+    }
+    lines.push(String::new());
+    lines.push("## Shorter-row ids".to_string());
+    lines.push(String::new());
+    lines.push("These ids match a shorter contract row. They are not default encode.".to_string());
+    lines.push(String::new());
+    for (id, parent) in SHORTER_ROW_IDS {
+        lines.push(format!("- `{id}` stays on `{parent}`"));
     }
     lines.push(String::new());
     lines.push("## Not model gates".to_string());
@@ -844,6 +1060,23 @@ fn disabled_label(value: DisabledThinking) -> &'static str {
     match value {
         DisabledThinking::WriteDisabled => "write disabled",
         DisabledThinking::Omit => "omit",
+        DisabledThinking::BetweenTools => "between_tools",
+    }
+}
+
+#[cfg(test)]
+fn messages_sampling_label(value: MessagesSampling) -> &'static str {
+    match value {
+        MessagesSampling::Keep => "keep",
+        MessagesSampling::Reject => "reject",
+    }
+}
+
+#[cfg(test)]
+fn effort_label(value: MessagesEffort) -> &'static str {
+    match value {
+        MessagesEffort::XHighToMax => "xhigh to max",
+        MessagesEffort::PassThrough => "",
     }
 }
 
@@ -901,8 +1134,9 @@ mod tests {
     use super::{
         ChatStop, DisabledThinking, Gpt5Sampling, IdNorm, MATRIX, MODEL_FORCES_TOOL_CHOICE_AUTO,
         MODEL_REJECTS_DISABLED_THINKING, MODEL_REJECTS_ENABLED_THINKING,
-        MODEL_SHOULD_USE_ADAPTIVE_THINKING, MatchKind, MatrixRow, MessagesColumns, MessagesPolicy,
-        NON_MATCHES, RequestedThinking, RowStatus, ToolChoicePolicy,
+        MODEL_SHOULD_USE_ADAPTIVE_THINKING, MatchKind, MatrixRow, MessagesColumns, MessagesEffort,
+        MessagesPolicy, MessagesSampling, NON_MATCHES, RequestedThinking, RowStatus,
+        ToolChoicePolicy,
     };
     use crate::{
         IrItem, IrPart, IrRequest, IrSampling, IrToolChoice, LossAction, LossReport, Wire,
@@ -928,6 +1162,28 @@ mod tests {
 
     fn encode_messages(model: &str, sampling: IrSampling) -> (Value, LossReport) {
         encode_on(Wire::Messages, model, sampling)
+    }
+
+    fn messages_profile() -> crate::ResolvedProfile {
+        crate::parse_profile_str("schema_version = 1\nid = \"matrix\"\nwire = \"messages\"\n")
+            .expect("profile")
+    }
+
+    fn request_for(model: &str, sampling: IrSampling) -> IrRequest {
+        IrRequest::new(
+            model,
+            vec![IrItem::User {
+                parts: vec![IrPart::Text("hi".into())],
+            }],
+        )
+        .with_sampling(sampling)
+    }
+
+    fn encode_raw(model: &str, sampling: IrSampling) -> (Vec<u8>, LossReport, IrRequest) {
+        let ir = request_for(model, sampling);
+        let (bytes, report) =
+            crate::encode(Wire::Messages, &ir, &messages_profile()).expect("encode");
+        (bytes, report, ir)
     }
 
     fn has_event(report: &LossReport, path: &str, action: LossAction, detail: &str) -> bool {
@@ -984,6 +1240,8 @@ mod tests {
             requested: row.messages.requested.expect("requested"),
             disabled: row.messages.disabled.expect("disabled"),
             tool: row.messages.tool.expect("tool"),
+            sampling: row.messages.sampling.unwrap_or(MessagesSampling::Keep),
+            effort: row.messages.effort.unwrap_or(MessagesEffort::PassThrough),
         }
     }
 
@@ -992,6 +1250,8 @@ mod tests {
             requested: RequestedThinking::EnabledBudget,
             disabled: DisabledThinking::WriteDisabled,
             tool: ToolChoicePolicy::Keep,
+            sampling: MessagesSampling::Keep,
+            effort: MessagesEffort::PassThrough,
         }
     }
 
@@ -1143,6 +1403,174 @@ mod tests {
                 );
                 assert_no_detail(&report, "thinking disabled");
             }
+            DisabledThinking::BetweenTools => {
+                let between = json!({"type": "between_tools"});
+                assert_eq!(body.get("thinking"), Some(&between), "{model} {body}");
+                assert!(
+                    body.pointer("/thinking/budget_tokens").is_none(),
+                    "{model} {body}"
+                );
+                assert_eq!(
+                    body.pointer("/output_config/effort")
+                        .and_then(Value::as_str),
+                    Some("high"),
+                    "{model} {body}"
+                );
+                assert_event(
+                    &report,
+                    "sampling.include_thoughts",
+                    LossAction::Preserve,
+                    "messages thinking",
+                );
+                for path in ["sampling.thinking_budget", "sampling.max_reasoning_tokens"] {
+                    assert_event(
+                        &report,
+                        path,
+                        LossAction::Drop,
+                        super::BETWEEN_TOOLS_OMITS_BUDGET,
+                    );
+                }
+                assert_event(
+                    &report,
+                    "sampling.reasoning_effort",
+                    LossAction::Preserve,
+                    "messages output_config.effort",
+                );
+                assert_no_detail(&report, "thinking disabled");
+                assert_no_detail(&report, MODEL_REJECTS_DISABLED_THINKING);
+            }
+        }
+    }
+
+    fn assert_fixture_sampling(model: &str, policy: MessagesPolicy) {
+        let (body, report) = encode_messages(
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.thinking_budget = Some(2048);
+                sampling.reasoning_effort = Some("high".into());
+                sampling.temperature = Some(0.2);
+                sampling.top_p = Some(0.9);
+                sampling.top_k = Some(5);
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{model} {body}"
+        );
+        match policy.sampling {
+            MessagesSampling::Reject => {
+                assert!(body.get("temperature").is_none(), "{model} {body}");
+                assert!(body.get("top_p").is_none(), "{model} {body}");
+                assert!(body.get("top_k").is_none(), "{model} {body}");
+                assert_event(
+                    &report,
+                    "sampling.temperature",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TEMPERATURE,
+                );
+                assert_event(
+                    &report,
+                    "sampling.top_p",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TOP_P,
+                );
+                assert_event(
+                    &report,
+                    "sampling.top_k",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TOP_K,
+                );
+                assert_no_detail(&report, "temperature and top_p cannot both be specified");
+                assert_no_detail(&report, "thinking omits temperature");
+                assert_no_detail(&report, "thinking omits top_p");
+                assert_no_detail(&report, "thinking omits top_k");
+            }
+            MessagesSampling::Keep => {
+                assert!(near(&body, "temperature", 0.2), "{model} {body}");
+                assert_eq!(
+                    body.get("top_k").and_then(Value::as_u64),
+                    Some(5),
+                    "{model} {body}"
+                );
+                assert!(body.get("top_p").is_none(), "{model} {body}");
+                assert_event(
+                    &report,
+                    "sampling.top_p",
+                    LossAction::Drop,
+                    "temperature and top_p cannot both be specified",
+                );
+                assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+                assert_no_detail(&report, "thinking omits temperature");
+            }
+        }
+    }
+
+    fn assert_fixture_xhigh(model: &str, policy: MessagesPolicy) {
+        let (body, report) = encode_messages(
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.thinking_budget = Some(2048);
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        let adaptive = json!({"type": "adaptive"});
+        assert_eq!(body.get("thinking"), Some(&adaptive), "{model} {body}");
+        assert!(
+            body.pointer("/thinking/budget_tokens").is_none(),
+            "{model} {body}"
+        );
+        let budget_detail = match policy.requested {
+            RequestedThinking::AdaptiveRejectManual => MODEL_REJECTS_ENABLED_THINKING,
+            RequestedThinking::AdaptiveDeprecatedBudget => MODEL_SHOULD_USE_ADAPTIVE_THINKING,
+            RequestedThinking::EnabledBudget => {
+                panic!("{model} contract row is not an enabled budget")
+            }
+        };
+        assert_event(
+            &report,
+            "sampling.thinking_budget",
+            LossAction::Drop,
+            budget_detail,
+        );
+        match policy.effort {
+            MessagesEffort::XHighToMax => {
+                assert_eq!(
+                    body.pointer("/output_config/effort")
+                        .and_then(Value::as_str),
+                    Some("max"),
+                    "{model} {body}"
+                );
+                assert_event(
+                    &report,
+                    "sampling.reasoning_effort",
+                    LossAction::Degrade,
+                    super::MODEL_REJECTS_EFFORT_XHIGH,
+                );
+                assert!(
+                    report.events.iter().all(|event| {
+                        !(event.path == "sampling.reasoning_effort"
+                            && event.action == LossAction::Preserve)
+                    }),
+                    "{model} {report:?}"
+                );
+            }
+            MessagesEffort::PassThrough => {
+                assert_eq!(
+                    body.pointer("/output_config/effort")
+                        .and_then(Value::as_str),
+                    Some("xhigh"),
+                    "{model} {body}"
+                );
+                assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
+                assert_event(
+                    &report,
+                    "sampling.reasoning_effort",
+                    LossAction::Preserve,
+                    "messages output_config.effort",
+                );
+            }
         }
     }
 
@@ -1238,6 +1666,8 @@ mod tests {
                 requested: Some(RequestedThinking::AdaptiveRejectManual),
                 disabled: Some(DisabledThinking::Omit),
                 tool: Some(ToolChoicePolicy::ForceAuto),
+                sampling: Some(MessagesSampling::Reject),
+                effort: Some(MessagesEffort::XHighToMax),
             },
             chat_stop: None,
             gpt5_sampling: None,
@@ -1261,13 +1691,15 @@ mod tests {
                 requested: RequestedThinking::AdaptiveRejectManual,
                 disabled: DisabledThinking::Omit,
                 tool: ToolChoicePolicy::ForceAuto,
+                sampling: MessagesSampling::Reject,
+                effort: MessagesEffort::XHighToMax,
             }
         );
     }
 
     #[test]
     fn shipped_rows_track_856_857_858() {
-        for issue in [856, 857, 858] {
+        for issue in [856, 857, 858, 865, 866, 867] {
             assert!(
                 MATRIX.iter().any(|row| row.tracks.contains(&issue)),
                 "{issue}"
@@ -1292,6 +1724,8 @@ mod tests {
                 assert!(!other, "{}", row.stem);
             } else {
                 assert!(messages_set.iter().all(|set| !*set), "{}", row.stem);
+                assert!(row.messages.sampling.is_none(), "{}", row.stem);
+                assert!(row.messages.effort.is_none(), "{}", row.stem);
             }
         }
     }
@@ -1319,15 +1753,89 @@ mod tests {
         assert_eq!(opus5.disabled, DisabledThinking::WriteDisabled);
         assert_eq!(opus5.tool, ToolChoicePolicy::Keep);
         assert_eq!(opus55.requested, opus5.requested);
-        assert_eq!(opus55.disabled, opus5.disabled);
+        assert_eq!(opus55.disabled, DisabledThinking::Omit);
         assert_eq!(opus55.tool, ToolChoicePolicy::ForceAuto);
+        assert_eq!(opus55.sampling, MessagesSampling::Keep);
         let sonnet5 = super::messages_policy("claude-sonnet-5");
         let sonnet55 = super::messages_policy("claude-sonnet-5-5");
         assert_eq!(sonnet5.tool, ToolChoicePolicy::Keep);
         assert_eq!(sonnet55.tool, ToolChoicePolicy::ForceAuto);
         assert_eq!(sonnet55.requested, RequestedThinking::AdaptiveRejectManual);
+        assert_eq!(sonnet55.disabled, DisabledThinking::BetweenTools);
+        assert_eq!(sonnet55.sampling, MessagesSampling::Reject);
+        for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            let policy = super::messages_policy(model);
+            assert_eq!(policy.disabled, DisabledThinking::Omit, "{model}");
+            assert_eq!(policy.tool, ToolChoicePolicy::ForceAuto, "{model}");
+            assert_eq!(policy.sampling, MessagesSampling::Reject, "{model}");
+            assert_eq!(policy.effort, MessagesEffort::PassThrough, "{model}");
+        }
+        assert_eq!(
+            super::messages_policy("claude-opus-4-6").effort,
+            MessagesEffort::XHighToMax
+        );
+        assert_eq!(
+            super::messages_policy("claude-opus-4-7").effort,
+            MessagesEffort::PassThrough
+        );
         assert_eq!(super::messages_policy("claude-fable-50"), defaults());
         assert_eq!(super::messages_policy("claude-haiku-5"), defaults());
+    }
+
+    #[test]
+    fn shorter_row_ids_stay_on_the_parent() {
+        for (id, parent) in super::SHORTER_ROW_IDS {
+            assert_eq!(
+                super::messages_policy(id),
+                super::messages_policy(parent),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn sampling_and_effort_columns() {
+        let column = |stem: &str| {
+            let row = MATRIX
+                .iter()
+                .find(|row| row.stem == stem && row.norm == IdNorm::Messages)
+                .unwrap_or_else(|| panic!("missing {stem}"));
+            (row.messages.sampling, row.messages.effort)
+        };
+        assert_eq!(column("claude-fable-5").0, Some(MessagesSampling::Keep));
+        assert_eq!(column("claude-mythos-5").0, Some(MessagesSampling::Keep));
+        for stem in [
+            "claude-fable-5-1",
+            "claude-fable-5-2",
+            "claude-mythos-5-1",
+            "claude-mythos-5-2",
+            "claude-sonnet-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+        ] {
+            assert_eq!(column(stem).0, Some(MessagesSampling::Reject), "{stem}");
+        }
+        assert_eq!(column("claude-opus-5-5").0, None);
+        assert_eq!(
+            column("claude-opus-4-6").1,
+            Some(MessagesEffort::XHighToMax)
+        );
+        assert_eq!(
+            column("claude-sonnet-4-6").1,
+            Some(MessagesEffort::XHighToMax)
+        );
+        let xhigh: Vec<_> = MATRIX
+            .iter()
+            .filter(|row| row.messages.effort == Some(MessagesEffort::XHighToMax))
+            .map(|row| row.stem)
+            .collect();
+        assert_eq!(xhigh, ["claude-opus-4-6", "claude-sonnet-4-6"]);
+        assert!(
+            MATRIX
+                .iter()
+                .all(|row| row.messages.effort != Some(MessagesEffort::PassThrough))
+        );
+        assert_eq!(column("claude-opus-4-7").1, None);
     }
 
     #[test]
@@ -1343,6 +1851,8 @@ mod tests {
                 assert_fixture_d(&probe, expected);
                 assert_fixture_t(&probe, expected);
                 assert_fixture_e(&probe);
+                assert_fixture_sampling(&probe, expected);
+                assert_fixture_xhigh(&probe, expected);
             }
         }
         let (body, report) = encode_messages(
@@ -2163,8 +2673,9 @@ mod tests {
         let max_cell = markdown_cell(notes, "`max_reasoning_tokens`", 2);
         let generated = super::consume_max_reasoning_tokens_cell();
         assert_eq!(max_cell, generated);
-        let exact = "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Fable 5, Mythos 5, and Haiku 5.5 write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `model rejects thinking.type enabled`. Opus 5.5 and Sonnet 5.5 follow Opus 5 and Sonnet 5 for that thinking object. Opus 4.6 and Sonnet 4.6 also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `model should use adaptive thinking`, not `model rejects thinking.type enabled`. Fable 5 and Mythos 5 omit `thinking` when `include_thoughts` is false. The loss detail is `model rejects thinking.type disabled`. Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Haiku 5.5, Opus 4.6, and Sonnet 4.6 still write `thinking.type` disabled. A suffix that starts with `-` is the same family, including a date and the ids `claude-fable-5-1`, `claude-fable-5-2`, `claude-mythos-5-1`, and `claude-mythos-5-2`. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5.";
+        let exact = "`thinking.budget_tokens` for models that still take an enabled budget, including Haiku 4.5 (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`). Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Fable 5, Mythos 5, Haiku 5.5, Opus 5.5, Sonnet 5.5, Opus 5.6, and Sonnet 5.6 write `thinking.type` adaptive and omit `budget_tokens`. The loss detail is `model rejects thinking.type enabled`. Opus 4.6 and Sonnet 4.6 also write adaptive and omit `budget_tokens` because that budget is deprecated. The loss detail is `model should use adaptive thinking`, not `model rejects thinking.type enabled`. Fable 5, Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 omit `thinking` when `include_thoughts` is false. The loss detail is `model rejects thinking.type disabled`. Sonnet 5.5 writes `thinking.type` between_tools when `include_thoughts` is false. Opus 4.7, Opus 4.8, Opus 5, Sonnet 5, Haiku 5.5, Opus 4.6, and Sonnet 4.6 still write `thinking.type` disabled. A suffix that starts with `-` is the same family, including a date. `claude-fable-5-1` and `claude-fable-5-2` are their own rows for sampling and follow Fable 5 for the thinking object. `claude-mythos-5-1` and `claude-mythos-5-2` are their own rows for sampling and follow Mythos 5 for the thinking object. A `-` immediately before the family is the same family (`sxs-claude-fable-5`). `claude-opus-4-70` is not Opus 4.7. `claude-opus-4-60` is not Opus 4.6. `claude-haiku-50` and `claude-haiku-5` are not Haiku 5.5. `claude-fable-50` and `myclaude-fable-5` are not Fable 5. `claude-opus-5-50` is not Opus 5.5 or Opus 5.6. `claude-sonnet-5-50` is not Sonnet 5.5 or Sonnet 5.6. `claude-fable-5-10` is not Fable 5.1.";
         assert_eq!(generated, exact);
+        assert!(!generated.contains("follow Opus 5 and Sonnet 5 for that thinking object"));
         for id in [
             "claude-opus-4-70",
             "claude-opus-4-60",
@@ -2172,14 +2683,21 @@ mod tests {
             "claude-haiku-5",
             "claude-fable-50",
             "myclaude-fable-5",
+            "claude-opus-5-50",
+            "claude-sonnet-5-50",
+            "claude-fable-5-10",
         ] {
             assert!(max_cell.contains(id), "{id}");
         }
         assert!(!max_cell.contains("Opus 4.7, Opus 4.8, Opus 5, and Sonnet 5 write"));
+        let include_exact = "`thinking.type` is `enabled`, `adaptive`, `between_tools`, or `disabled`. Fable 5, Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 omit the object instead of writing `disabled` (`model rejects thinking.type disabled`). Sonnet 5.5 writes `thinking.type` between_tools instead of `disabled`. Fable 5.1, Fable 5.2, Mythos 5.1, and Mythos 5.2 follow Fable 5 and Mythos 5 for that object.";
+        assert_eq!(super::consume_include_thoughts_cell(), include_exact);
         assert_eq!(
             markdown_cell(notes, "`include_thoughts`", 2),
             super::consume_include_thoughts_cell()
         );
+        let effort_exact = "`output_config.effort` when the trimmed string is non-empty. It is left unset when `include_thoughts` is false and the body writes `thinking.type` disabled. Fable 5, Mythos 5, Opus 5.5, Opus 5.6, and Sonnet 5.6 still write `output_config.effort` when `include_thoughts` is false, because they omit `thinking` instead. Sonnet 5.5 still writes `output_config.effort` when `include_thoughts` is false, because it writes `between_tools` instead of `disabled`. When Opus 4.6 and Sonnet 4.6 write the field, a trimmed effort that compares equal to `xhigh` in ASCII case-insensitive compare is written as `max`. The loss detail is `model rejects effort xhigh`. Any other effort, and any model whose effort column is blank, is written trimmed and unchanged, including `xhigh`.";
+        assert_eq!(super::consume_reasoning_effort_cell(), effort_exact);
         assert_eq!(
             markdown_cell(notes, "`reasoning_effort`", 2),
             super::consume_reasoning_effort_cell()
@@ -2191,17 +2709,27 @@ mod tests {
         assert_eq!(digits, Some("2"));
         let gemini = markdown_cell(notes, "`max_reasoning_tokens`", 3);
         assert!(gemini.contains("exactly `2`"), "{gemini}");
-        let paragraph = "Changing Messages `thinking` from `type` `enabled` with `budget_tokens` to `type` `adaptive`, or omitting `thinking` when `include_thoughts` is false, changes the request body. The first request after that change misses the prompt cache. That miss is accepted.";
+        let paragraph = "Changing Messages `thinking` from `type` `enabled` with `budget_tokens` to `type` `adaptive`, omitting `thinking` when `include_thoughts` is false, or replacing `thinking.type` `disabled` with no `thinking` key or with `type` `between_tools`, changes the request body. Dropping `temperature`, `top_p`, or `top_k`, writing `max` instead of `xhigh`, or sending `tool_choice` `auto` instead of `any` or `tool` on Opus 5.6 and Sonnet 5.6, changes the body too. Sonnet 5.5 and the Fable and Mythos rows already sent that `auto`. Their tool body is not a new miss. The first request after that change misses the prompt cache. That miss is accepted.";
         assert!(notes.contains(paragraph));
         assert!(notes.contains("model-matrix.md"));
         let proxy = include_str!("../../../../examples/proxy.md");
+        let proxy_paragraph = "Claude Opus 5.5, Opus 5.6, Sonnet 5.5, Sonnet 5.6, Fable 5, and Mythos 5 reject a forced Messages tool choice. The stems are `claude-opus-5-5`, `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-fable-5`, and `claude-mythos-5`. A dated suffix and a `-` immediately before the stem are the same family. `claude-fable-5`, `claude-fable-5-1`, and `claude-fable-5-2` all match a forced-tool row, and the same is true for Mythos. `claude-fable-5-10` matches Fable 5 and not Fable 5.1. `claude-opus-5-50` matches Opus 5 and not Opus 5.5 or Opus 5.6. `claude-fable-50` does not match. A Chat `function` choice or a `required` choice for those stems is sent as `{\"type\":\"auto\"}`. The tool list stays. `disable_parallel_tool_use` stays when the request set it. `auto` and `none` stay as encoded. A Vertex `@` date and one `anthropic.` or `/` provider prefix count as that family. Haiku, including Haiku 5.5, and `claude-opus-5` still receive the forced choice. `--dump-loss` prints `degrade sampling.tool_choice: model forces tool_choice auto` on stderr. The HTTP body stays the Messages JSON.";
+        assert!(proxy.contains(proxy_paragraph), "{proxy}");
         assert!(proxy.contains("claude-fable-5"));
         assert!(proxy.contains("claude-mythos-5"));
         assert!(proxy.contains("claude-fable-50"));
         assert!(proxy.contains("Haiku 5.5"));
+        assert!(proxy.contains("claude-opus-5-6"));
+        assert!(proxy.contains("claude-sonnet-5-6"));
+        assert!(proxy.contains("claude-opus-5-50"));
         let ir = include_str!("../ir/mod.rs");
         assert!(ir.contains(MODEL_REJECTS_ENABLED_THINKING));
         assert!(ir.contains(MODEL_SHOULD_USE_ADAPTIVE_THINKING));
+        assert!(ir.contains("model rejects temperature"));
+        assert!(ir.contains("model rejects effort xhigh"));
+        assert!(ir.contains("between_tools"));
+        assert!(ir.contains("Opus 5.6"));
+        assert!(ir.contains("Sonnet 5.5"));
         assert!(ir.contains("Fable 5"));
         assert!(ir.contains("Haiku 5.5"));
         assert!(ir.contains("gpt-5-20"));
@@ -2229,6 +2757,1143 @@ mod tests {
             let path = std::env::temp_dir().join("model-matrix-rendered.md");
             std::fs::write(&path, &rendered).expect("write render");
             panic!("marker region drifted, rendered at {}", path.display());
+        }
+    }
+
+    fn assert_three_rejects(report: &LossReport) {
+        assert_event(
+            report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+        );
+        assert_event(
+            report,
+            "sampling.top_p",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_P,
+        );
+        assert_event(
+            report,
+            "sampling.top_k",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_K,
+        );
+        assert_no_detail(report, "temperature and top_p cannot both be specified");
+        assert_no_detail(report, "thinking omits temperature");
+        assert_no_detail(report, "thinking omits top_p");
+        assert_no_detail(report, "thinking omits top_k");
+    }
+
+    fn assert_kept_sampling(model: &str, body: &Value, report: &LossReport) {
+        assert!(near(body, "temperature", 0.2), "{model} {body}");
+        assert_eq!(
+            body.get("top_k").and_then(Value::as_u64),
+            Some(5),
+            "{model} {body}"
+        );
+        assert!(body.get("top_p").is_none(), "{model} {body}");
+        assert_event(
+            report,
+            "sampling.top_p",
+            LossAction::Drop,
+            "temperature and top_p cannot both be specified",
+        );
+        assert_no_detail(report, super::MODEL_REJECTS_TEMPERATURE);
+    }
+
+    fn assert_no_preserve_effort(report: &LossReport) {
+        assert!(
+            report.events.iter().all(|event| {
+                !(event.path == "sampling.reasoning_effort" && event.action == LossAction::Preserve)
+            }),
+            "{report:?}"
+        );
+    }
+
+    fn sampling_fields(include_top_p: bool) -> IrSampling {
+        IrSampling::patch(|sampling| {
+            sampling.thinking_budget = Some(2048);
+            sampling.reasoning_effort = Some("high".into());
+            sampling.temperature = Some(0.2);
+            sampling.top_k = Some(5);
+            if include_top_p {
+                sampling.top_p = Some(0.9);
+            }
+        })
+    }
+
+    #[test]
+    fn messages_opus_5_6_thoughts_off_does_not_write_disabled() {
+        let sampling = IrSampling::patch(|sampling| {
+            sampling.include_thoughts = Some(false);
+            sampling.reasoning_effort = Some("high".into());
+        });
+        for model in [
+            "claude-opus-5-6",
+            "sxs-claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-opus-5-6-20260101",
+        ] {
+            let (body, report) = encode_messages(model, sampling.clone());
+            assert!(body.get("thinking").is_none(), "{model} {body}");
+            assert_eq!(
+                body.pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("high"),
+                "{model} {body}"
+            );
+            assert_event(
+                &report,
+                "sampling.include_thoughts",
+                LossAction::Drop,
+                MODEL_REJECTS_DISABLED_THINKING,
+            );
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Preserve,
+                "messages output_config.effort",
+            );
+            assert_no_detail(&report, "thinking disabled");
+        }
+        for model in [
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-haiku-5-5",
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-opus-5-50",
+            "claude-sonnet-5-50",
+        ] {
+            let (body, report) = encode_messages(model, sampling.clone());
+            assert_eq!(
+                body.get("thinking"),
+                Some(&json!({"type": "disabled"})),
+                "{model} {body}"
+            );
+            assert!(
+                body.pointer("/output_config/effort").is_none(),
+                "{model} {body}"
+            );
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "thinking disabled",
+            );
+        }
+    }
+
+    #[test]
+    fn messages_opus_5_6_required_tool_is_auto() {
+        for model in [
+            "claude-opus-5-6",
+            "sxs-claude-opus-5-6",
+            "claude-sonnet-5-6",
+        ] {
+            for choice in [
+                IrToolChoice::Required,
+                IrToolChoice::Named("get_weather".into()),
+            ] {
+                let (body, report) = encode_messages(
+                    model,
+                    IrSampling::patch(|sampling| {
+                        sampling.max_tokens = Some(16);
+                        sampling.tool_choice = choice;
+                    }),
+                );
+                assert_eq!(
+                    body.pointer("/tool_choice/type").and_then(Value::as_str),
+                    Some("auto"),
+                    "{model} {body}"
+                );
+                assert!(body.pointer("/tool_choice/name").is_none(), "{model}");
+                let events = tool_events(&report);
+                assert_eq!(events.len(), 1, "{model} {report:?}");
+                assert_eq!(events[0].action, LossAction::Degrade);
+                assert_eq!(events[0].detail, MODEL_FORCES_TOOL_CHOICE_AUTO);
+                assert_no_detail(&report, "thinking forces tool_choice auto");
+            }
+        }
+        for model in ["claude-opus-5", "claude-sonnet-5", "claude-opus-5-50"] {
+            let (required, required_report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.max_tokens = Some(16);
+                    sampling.tool_choice = IrToolChoice::Required;
+                }),
+            );
+            assert_eq!(
+                required.get("tool_choice"),
+                Some(&json!({"type": "any"})),
+                "{model} {required}"
+            );
+            assert!(tool_events(&required_report).is_empty(), "{model}");
+            let (named, named_report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.max_tokens = Some(16);
+                    sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+                }),
+            );
+            assert_eq!(
+                named.get("tool_choice"),
+                Some(&json!({"type": "tool", "name": "get_weather"})),
+                "{model} {named}"
+            );
+            assert!(tool_events(&named_report).is_empty(), "{model}");
+        }
+        let (auto_body, auto_report) = encode_messages(
+            "claude-opus-5-6",
+            IrSampling::patch(|sampling| {
+                sampling.max_tokens = Some(16);
+                sampling.tool_choice = IrToolChoice::Auto;
+            }),
+        );
+        assert!(auto_body.get("tool_choice").is_none(), "{auto_body}");
+        assert!(tool_events(&auto_report).is_empty(), "{auto_report:?}");
+        let (none_body, none_report) = encode_messages(
+            "claude-opus-5-6",
+            IrSampling::patch(|sampling| {
+                sampling.max_tokens = Some(16);
+                sampling.tool_choice = IrToolChoice::None;
+            }),
+        );
+        assert_eq!(
+            none_body.get("tool_choice"),
+            Some(&json!({"type": "none"})),
+            "{none_body}"
+        );
+        assert!(tool_events(&none_report).is_empty(), "{none_report:?}");
+        let (parallel, parallel_report) = encode_messages(
+            "claude-opus-5-6",
+            IrSampling::patch(|sampling| {
+                sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+                sampling.parallel_tool_calls = Some(false);
+            }),
+        );
+        assert_eq!(
+            parallel
+                .pointer("/tool_choice/type")
+                .and_then(Value::as_str),
+            Some("auto"),
+            "{parallel}"
+        );
+        assert_eq!(
+            parallel.pointer("/tool_choice/disable_parallel_tool_use"),
+            Some(&json!(true)),
+            "{parallel}"
+        );
+        assert!(
+            parallel.pointer("/tool_choice/name").is_none(),
+            "{parallel}"
+        );
+        let events = tool_events(&parallel_report);
+        assert_eq!(events.len(), 1, "{parallel_report:?}");
+        assert_eq!(events[0].action, LossAction::Degrade);
+        assert_eq!(events[0].detail, MODEL_FORCES_TOOL_CHOICE_AUTO);
+        let (budget, budget_report) = encode_messages(
+            "claude-opus-5-6",
+            IrSampling::patch(|sampling| {
+                sampling.thinking_budget = Some(2048);
+                sampling.tool_choice = IrToolChoice::Required;
+            }),
+        );
+        assert_eq!(
+            budget.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{budget}"
+        );
+        assert_eq!(
+            budget.pointer("/tool_choice/type").and_then(Value::as_str),
+            Some("auto"),
+            "{budget}"
+        );
+        let events = tool_events(&budget_report);
+        assert_eq!(events.len(), 1, "{budget_report:?}");
+        assert_eq!(events[0].detail, MODEL_FORCES_TOOL_CHOICE_AUTO);
+        assert_no_detail(&budget_report, "thinking forces tool_choice auto");
+
+        let sampling = IrSampling::patch(|sampling| {
+            sampling.max_tokens = Some(16);
+            sampling.tool_choice = IrToolChoice::Required;
+        });
+        let (mut bytes, mut report, ir) = encode_raw("claude-opus-5-6", sampling.clone());
+        crate::restore_same_wire_messages_tool_choice(
+            Wire::Messages,
+            Wire::Messages,
+            &ir,
+            &mut bytes,
+            &mut report,
+        );
+        let restored: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(
+            restored.get("tool_choice"),
+            Some(&json!({"type": "any"})),
+            "{restored}"
+        );
+        assert!(tool_events(&report).is_empty(), "{report:?}");
+        let (mut bytes, mut report, ir) = encode_raw("claude-opus-5-6", sampling);
+        crate::restore_same_wire_messages_tool_choice(
+            Wire::ChatCompletions,
+            Wire::Messages,
+            &ir,
+            &mut bytes,
+            &mut report,
+        );
+        let stayed: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(
+            stayed.pointer("/tool_choice/type").and_then(Value::as_str),
+            Some("auto"),
+            "{stayed}"
+        );
+        let events = tool_events(&report);
+        assert_eq!(events.len(), 1, "{report:?}");
+        assert_eq!(events[0].detail, MODEL_FORCES_TOOL_CHOICE_AUTO);
+    }
+
+    #[test]
+    fn messages_opus_5_6_omits_sampling() {
+        let sampling = IrSampling::patch(|sampling| {
+            sampling.include_thoughts = Some(true);
+            sampling.thinking_budget = Some(65536);
+            sampling.reasoning_effort = Some("xhigh".into());
+            sampling.temperature = Some(0.2);
+            sampling.top_p = Some(0.9);
+            sampling.top_k = Some(5);
+        });
+        for model in [
+            "claude-opus-5-6",
+            "sxs-claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-sonnet-5-6-20260101",
+        ] {
+            let (body, report) = encode_messages(model, sampling.clone());
+            assert_eq!(
+                body.get("thinking"),
+                Some(&json!({"type": "adaptive"})),
+                "{model} {body}"
+            );
+            assert!(body.get("temperature").is_none(), "{model}");
+            assert!(body.get("top_p").is_none(), "{model}");
+            assert!(body.get("top_k").is_none(), "{model}");
+            assert_eq!(
+                body.pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("xhigh"),
+                "{model} {body}"
+            );
+            assert_event(
+                &report,
+                "sampling.thinking_budget",
+                LossAction::Drop,
+                MODEL_REJECTS_ENABLED_THINKING,
+            );
+            assert_three_rejects(&report);
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Preserve,
+                "messages output_config.effort",
+            );
+            assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
+            assert_no_detail(&report, "unmapped effort");
+        }
+    }
+
+    #[test]
+    fn messages_opus_5_5_thoughts_off_does_not_write_disabled() {
+        let sampling = IrSampling::patch(|sampling| {
+            sampling.include_thoughts = Some(false);
+            sampling.thinking_budget = Some(2048);
+            sampling.max_reasoning_tokens = Some(2048);
+            sampling.reasoning_effort = Some("high".into());
+            sampling.temperature = Some(0.2);
+            sampling.top_k = Some(5);
+        });
+        for model in [
+            "claude-opus-5-5",
+            "sxs-claude-opus-5-5",
+            "claude-opus-5-5-20260101",
+            "CLAUDE-OPUS-5-5",
+        ] {
+            let (body, report) = encode_messages(model, sampling.clone());
+            assert!(body.get("thinking").is_none(), "{model} {body}");
+            assert_eq!(
+                body.pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("high"),
+                "{model} {body}"
+            );
+            assert!(near(&body, "temperature", 0.2), "{model} {body}");
+            assert_eq!(
+                body.get("top_k").and_then(Value::as_u64),
+                Some(5),
+                "{model}"
+            );
+            for path in [
+                "sampling.include_thoughts",
+                "sampling.thinking_budget",
+                "sampling.max_reasoning_tokens",
+            ] {
+                assert_event(
+                    &report,
+                    path,
+                    LossAction::Drop,
+                    MODEL_REJECTS_DISABLED_THINKING,
+                );
+            }
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Preserve,
+                "messages output_config.effort",
+            );
+            assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+            assert_no_detail(&report, "thinking disabled");
+            assert_ne!(
+                body.pointer("/thinking/type").and_then(Value::as_str),
+                Some("between_tools"),
+                "{model}"
+            );
+        }
+        let (body, report) = encode_messages("claude-opus-5-50", sampling);
+        assert_eq!(
+            body.get("thinking"),
+            Some(&json!({"type": "disabled"})),
+            "{body}"
+        );
+        assert!(body.pointer("/output_config/effort").is_none(), "{body}");
+        assert_event(
+            &report,
+            "sampling.reasoning_effort",
+            LossAction::Drop,
+            "thinking disabled",
+        );
+        assert!(near(&body, "temperature", 0.2), "{body}");
+        assert_eq!(body.get("top_k").and_then(Value::as_u64), Some(5));
+    }
+
+    #[test]
+    fn messages_sonnet_5_5_thoughts_off_is_between_tools() {
+        let sampling = IrSampling::patch(|sampling| {
+            sampling.include_thoughts = Some(false);
+            sampling.thinking_budget = Some(2048);
+            sampling.max_reasoning_tokens = Some(2048);
+            sampling.reasoning_effort = Some("high".into());
+        });
+        let between = json!({"type": "between_tools"});
+        for model in [
+            "claude-sonnet-5-5",
+            "sxs-claude-sonnet-5-5",
+            "us.anthropic.claude-sonnet-5-5-v1:0",
+        ] {
+            let (body, report) = encode_messages(model, sampling.clone());
+            assert_eq!(body.get("thinking"), Some(&between), "{model} {body}");
+            assert!(body.pointer("/thinking/budget_tokens").is_none(), "{model}");
+            assert_eq!(
+                body.pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("high"),
+                "{model} {body}"
+            );
+            assert_event(
+                &report,
+                "sampling.include_thoughts",
+                LossAction::Preserve,
+                "messages thinking",
+            );
+            for path in ["sampling.thinking_budget", "sampling.max_reasoning_tokens"] {
+                assert_event(
+                    &report,
+                    path,
+                    LossAction::Drop,
+                    super::BETWEEN_TOOLS_OMITS_BUDGET,
+                );
+            }
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Preserve,
+                "messages output_config.effort",
+            );
+            assert_no_detail(&report, "thinking disabled");
+            assert_no_detail(&report, MODEL_REJECTS_DISABLED_THINKING);
+            let (xhigh_body, xhigh_report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.include_thoughts = Some(false);
+                    sampling.reasoning_effort = Some("xhigh".into());
+                }),
+            );
+            assert_eq!(
+                xhigh_body.get("thinking"),
+                Some(&between),
+                "{model} {xhigh_body}"
+            );
+            assert_eq!(
+                xhigh_body
+                    .pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("xhigh"),
+                "{model} {xhigh_body}"
+            );
+            assert_event(
+                &xhigh_report,
+                "sampling.reasoning_effort",
+                LossAction::Preserve,
+                "messages output_config.effort",
+            );
+            assert_no_detail(&xhigh_report, super::MODEL_REJECTS_EFFORT_XHIGH);
+        }
+        for model in ["claude-sonnet-5", "claude-sonnet-5-50"] {
+            let (body, _) = encode_messages(model, sampling.clone());
+            assert_eq!(
+                body.get("thinking"),
+                Some(&json!({"type": "disabled"})),
+                "{model} {body}"
+            );
+            assert!(
+                body.pointer("/output_config/effort").is_none(),
+                "{model} {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn messages_sonnet_5_5_omits_sampling() {
+        for model in ["claude-sonnet-5-5", "sxs-claude-sonnet-5-5"] {
+            let (body, report) = encode_messages(model, sampling_fields(true));
+            assert_eq!(
+                body.pointer("/thinking/type").and_then(Value::as_str),
+                Some("adaptive"),
+                "{model} {body}"
+            );
+            assert!(body.pointer("/thinking/budget_tokens").is_none(), "{model}");
+            assert!(body.get("temperature").is_none(), "{model}");
+            assert!(body.get("top_p").is_none(), "{model}");
+            assert!(body.get("top_k").is_none(), "{model}");
+            assert_eq!(
+                body.pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("high"),
+                "{model}"
+            );
+            assert_three_rejects(&report);
+            let (off, off_report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.include_thoughts = Some(false);
+                    sampling.reasoning_effort = Some("high".into());
+                    sampling.temperature = Some(0.2);
+                    sampling.top_p = Some(0.9);
+                    sampling.top_k = Some(5);
+                }),
+            );
+            assert_eq!(
+                off.get("thinking"),
+                Some(&json!({"type": "between_tools"})),
+                "{model} {off}"
+            );
+            assert_three_rejects(&off_report);
+            assert_eq!(
+                off.pointer("/output_config/effort").and_then(Value::as_str),
+                Some("high"),
+                "{model}"
+            );
+        }
+        let (body, report) = encode_messages("claude-sonnet-5", sampling_fields(true));
+        assert_kept_sampling("claude-sonnet-5", &body, &report);
+    }
+
+    fn assert_reject_adaptive(model: &str) {
+        let (body, report) = encode_messages(model, sampling_fields(true));
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{model} {body}"
+        );
+        assert!(body.pointer("/thinking/budget_tokens").is_none(), "{model}");
+        assert!(body.get("temperature").is_none(), "{model} {body}");
+        assert!(body.get("top_p").is_none(), "{model}");
+        assert!(body.get("top_k").is_none(), "{model}");
+        assert_three_rejects(&report);
+    }
+
+    #[test]
+    fn messages_fable_5_2_omits_sampling() {
+        for model in [
+            "claude-fable-5-2",
+            "sxs-claude-fable-5-2",
+            "claude-fable-5-2-20260101",
+        ] {
+            assert_reject_adaptive(model);
+        }
+        let (native, native_report) = encode_messages(
+            "claude-fable-5-2",
+            IrSampling::patch(|sampling| {
+                sampling.messages_thinking = Some(json!({"type": "adaptive"}));
+                sampling.temperature = Some(0.2);
+                sampling.top_k = Some(5);
+            }),
+        );
+        assert_eq!(
+            native.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{native}"
+        );
+        assert!(native.get("temperature").is_none(), "{native}");
+        assert!(native.get("top_k").is_none(), "{native}");
+        assert_event(
+            &native_report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+        );
+        assert_event(
+            &native_report,
+            "sampling.top_k",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_K,
+        );
+        assert_no_detail(&native_report, "thinking omits temperature");
+        let (named, named_report) = encode_messages(
+            "claude-fable-5-2",
+            IrSampling::patch(|sampling| {
+                sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+                sampling.temperature = Some(0.2);
+            }),
+        );
+        assert_eq!(
+            named.get("tool_choice"),
+            Some(&json!({"type": "auto"})),
+            "{named}"
+        );
+        let events = tool_events(&named_report);
+        assert_eq!(events.len(), 1, "{named_report:?}");
+        assert_eq!(events[0].action, LossAction::Degrade);
+        assert_eq!(events[0].detail, MODEL_FORCES_TOOL_CHOICE_AUTO);
+        assert!(named.get("temperature").is_none(), "{named}");
+        assert_event(
+            &named_report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+        );
+        let (off, off_report) = encode_messages(
+            "claude-fable-5-2",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(false);
+                sampling.temperature = Some(0.2);
+            }),
+        );
+        assert!(off.get("thinking").is_none(), "{off}");
+        assert!(off.get("temperature").is_none(), "{off}");
+        assert_event(
+            &off_report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+        );
+    }
+
+    #[test]
+    fn messages_fable_5_1_omits_sampling() {
+        for model in [
+            "claude-fable-5-1",
+            "sxs-claude-fable-5-1",
+            "publishers/anthropic/models/claude-fable-5-1@20260101",
+            "claude-mythos-5-1",
+        ] {
+            assert_reject_adaptive(model);
+        }
+        for model in ["claude-fable-5-10", "claude-fable-5-1extra"] {
+            let (body, report) = encode_messages(model, sampling_fields(true));
+            assert_kept_sampling(model, &body, &report);
+        }
+    }
+
+    #[test]
+    fn messages_mythos_5_2_omits_sampling() {
+        for model in [
+            "claude-mythos-5-2",
+            "sxs-claude-mythos-5-2",
+            "claude-mythos-5-2-20260101",
+        ] {
+            assert_reject_adaptive(model);
+        }
+        for model in ["claude-mythos-5", "claude-mythos-5-10"] {
+            let (body, report) = encode_messages(model, sampling_fields(true));
+            assert_kept_sampling(model, &body, &report);
+        }
+    }
+
+    #[test]
+    fn messages_fable_5_still_sends_temperature() {
+        for model in ["claude-fable-5", "claude-mythos-5"] {
+            let (body, report) = encode_messages(model, sampling_fields(false));
+            assert_eq!(
+                body.pointer("/thinking/type").and_then(Value::as_str),
+                Some("adaptive"),
+                "{model} {body}"
+            );
+            assert!(near(&body, "temperature", 0.2), "{model} {body}");
+            assert_eq!(
+                body.get("top_k").and_then(Value::as_u64),
+                Some(5),
+                "{model}"
+            );
+            assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+            assert_no_detail(&report, "thinking omits temperature");
+            assert_no_detail(&report, "thinking omits top_k");
+            let (off, off_report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.include_thoughts = Some(false);
+                    sampling.temperature = Some(0.2);
+                }),
+            );
+            assert!(off.get("thinking").is_none(), "{model} {off}");
+            assert!(near(&off, "temperature", 0.2), "{model} {off}");
+            assert_no_detail(&off_report, super::MODEL_REJECTS_TEMPERATURE);
+        }
+    }
+
+    #[test]
+    fn messages_opus_4_6_xhigh_effort_is_max() {
+        let ids = [
+            "claude-opus-4-6",
+            "sxs-claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "sxs-claude-sonnet-4-6",
+            "claude-opus-4-6-20260101",
+        ];
+        let sampling = IrSampling::patch(|sampling| {
+            sampling.include_thoughts = Some(true);
+            sampling.thinking_budget = Some(65536);
+            sampling.reasoning_effort = Some("xhigh".into());
+            sampling.temperature = Some(0.2);
+        });
+        for model in ids {
+            let (body, report) = encode_messages(model, sampling.clone());
+            assert_eq!(
+                body.get("thinking"),
+                Some(&json!({"type": "adaptive"})),
+                "{model} {body}"
+            );
+            assert_eq!(
+                body.pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("max"),
+                "{model} {body}"
+            );
+            assert!(near(&body, "temperature", 0.2), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.thinking_budget",
+                LossAction::Drop,
+                MODEL_SHOULD_USE_ADAPTIVE_THINKING,
+            );
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Degrade,
+                super::MODEL_REJECTS_EFFORT_XHIGH,
+            );
+            assert_no_preserve_effort(&report);
+            assert_no_detail(&report, "unmapped effort");
+            assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+            assert_no_detail(&report, "thinking omits temperature");
+        }
+        for effort in ["low", "medium", "high", "max"] {
+            for model in ids {
+                let (body, report) = encode_messages(
+                    model,
+                    IrSampling::patch(|sampling| {
+                        sampling.include_thoughts = Some(true);
+                        sampling.thinking_budget = Some(2048);
+                        sampling.reasoning_effort = Some(effort.into());
+                    }),
+                );
+                assert_eq!(
+                    body.pointer("/output_config/effort")
+                        .and_then(Value::as_str),
+                    Some(effort),
+                    "{model} {effort} {body}"
+                );
+                assert_event(
+                    &report,
+                    "sampling.reasoning_effort",
+                    LossAction::Preserve,
+                    "messages output_config.effort",
+                );
+                assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
+            }
+        }
+        let (alias, alias_report) = encode_messages(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.thinking_budget = Some(2048);
+                sampling.reasoning_effort = Some("x-high".into());
+            }),
+        );
+        assert_eq!(
+            alias
+                .pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("x-high"),
+            "{alias}"
+        );
+        assert_event(
+            &alias_report,
+            "sampling.reasoning_effort",
+            LossAction::Preserve,
+            "messages output_config.effort",
+        );
+        assert_ne!(
+            alias
+                .pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("max")
+        );
+        assert_no_detail(&alias_report, super::MODEL_REJECTS_EFFORT_XHIGH);
+        let (upper, upper_report) = encode_messages(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.thinking_budget = Some(2048);
+                sampling.reasoning_effort = Some("XHIGH".into());
+            }),
+        );
+        assert_eq!(
+            upper
+                .pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("max"),
+            "{upper}"
+        );
+        assert_event(
+            &upper_report,
+            "sampling.reasoning_effort",
+            LossAction::Degrade,
+            super::MODEL_REJECTS_EFFORT_XHIGH,
+        );
+        let (off, off_report) = encode_messages(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(false);
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            off.get("thinking"),
+            Some(&json!({"type": "disabled"})),
+            "{off}"
+        );
+        assert!(off.pointer("/output_config/effort").is_none(), "{off}");
+        assert_event(
+            &off_report,
+            "sampling.reasoning_effort",
+            LossAction::Drop,
+            "thinking disabled",
+        );
+        assert_no_detail(&off_report, super::MODEL_REJECTS_EFFORT_XHIGH);
+        let (native, native_report) = encode_messages(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.messages_thinking = Some(json!({"type": "adaptive"}));
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            native.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{native}"
+        );
+        assert_eq!(
+            native
+                .pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("max"),
+            "{native}"
+        );
+        assert_event(
+            &native_report,
+            "sampling.reasoning_effort",
+            LossAction::Degrade,
+            super::MODEL_REJECTS_EFFORT_XHIGH,
+        );
+        assert_no_preserve_effort(&native_report);
+        let (native_off, native_off_report) = encode_messages(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.messages_thinking = Some(json!({"type": "adaptive"}));
+                sampling.include_thoughts = Some(false);
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            native_off.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{native_off}"
+        );
+        assert!(
+            native_off.pointer("/output_config/effort").is_none(),
+            "{native_off}"
+        );
+        assert_event(
+            &native_off_report,
+            "sampling.reasoning_effort",
+            LossAction::Drop,
+            "thinking disabled",
+        );
+        assert_no_detail(&native_off_report, super::MODEL_REJECTS_EFFORT_XHIGH);
+        let (only, only_report) = encode_messages(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert!(only.get("thinking").is_none(), "{only}");
+        assert_eq!(
+            only.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("max"),
+            "{only}"
+        );
+        assert_event(
+            &only_report,
+            "sampling.reasoning_effort",
+            LossAction::Degrade,
+            super::MODEL_REJECTS_EFFORT_XHIGH,
+        );
+        assert_no_preserve_effort(&only_report);
+        for model in [
+            "claude-opus-4-7",
+            "claude-opus-4-8",
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-fable-5",
+            "claude-mythos-5",
+            "claude-haiku-5-5",
+            "claude-opus-5-6",
+            "claude-opus-4-5",
+            "claude-opus-4-60",
+            "claude-opus-4-6extra",
+        ] {
+            let (body, report) = encode_messages(
+                model,
+                IrSampling::patch(|sampling| {
+                    sampling.include_thoughts = Some(true);
+                    sampling.thinking_budget = Some(2048);
+                    sampling.reasoning_effort = Some("xhigh".into());
+                }),
+            );
+            assert_eq!(
+                body.pointer("/output_config/effort")
+                    .and_then(Value::as_str),
+                Some("xhigh"),
+                "{model} {body}"
+            );
+            assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
+        }
+    }
+
+    fn round_trip(
+        model: &str,
+        sampling: IrSampling,
+    ) -> (Value, LossReport, IrRequest, Value, LossReport) {
+        let (bytes, report, _) = encode_raw(model, sampling);
+        let body = serde_json::from_slice(&bytes).expect("json");
+        let (decoded, _) = crate::decode(Wire::Messages, &bytes).expect("decode");
+        let (bytes2, report2) =
+            crate::encode(Wire::Messages, &decoded, &messages_profile()).expect("encode");
+        let body2 = serde_json::from_slice(&bytes2).expect("json");
+        (body, report, decoded, body2, report2)
+    }
+
+    fn replay_disabled(model: &str) -> (IrRequest, Value, LossReport) {
+        let raw = json!({
+            "model": model,
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "hi"}],
+            "thinking": {"type": "disabled"},
+        });
+        let bytes = serde_json::to_vec(&raw).expect("bytes");
+        let (decoded, _) = crate::decode(Wire::Messages, &bytes).expect("decode");
+        let (out, report) =
+            crate::encode(Wire::Messages, &decoded, &messages_profile()).expect("encode");
+        (decoded, serde_json::from_slice(&out).expect("json"), report)
+    }
+
+    #[test]
+    fn messages_off_switch_round_trip() {
+        let (body, report, decoded, again, again_report) = round_trip(
+            "claude-opus-5-5",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(false);
+                sampling.reasoning_effort = Some("high".into());
+                sampling.temperature = Some(0.2);
+            }),
+        );
+        assert!(body.get("thinking").is_none(), "{body}");
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("high")
+        );
+        assert!(near(&body, "temperature", 0.2), "{body}");
+        assert_event(
+            &report,
+            "sampling.include_thoughts",
+            LossAction::Drop,
+            MODEL_REJECTS_DISABLED_THINKING,
+        );
+        assert!(decoded.sampling.include_thoughts.is_none());
+        assert!(decoded.sampling.messages_thinking.is_none());
+        assert_eq!(decoded.sampling.reasoning_effort.as_deref(), Some("high"));
+        assert!(
+            decoded
+                .sampling
+                .temperature
+                .is_some_and(|value| (value - 0.2).abs() < 1e-4)
+        );
+        assert!(again.get("thinking").is_none(), "{again}");
+        assert!(near(&again, "temperature", 0.2), "{again}");
+        assert_no_detail(&again_report, MODEL_REJECTS_DISABLED_THINKING);
+
+        let (decoded, replayed, replay_report) = replay_disabled("claude-opus-5-5");
+        assert_eq!(decoded.sampling.include_thoughts, Some(false));
+        assert!(decoded.sampling.messages_thinking.is_none());
+        assert!(replayed.get("thinking").is_none(), "{replayed}");
+        assert_event(
+            &replay_report,
+            "sampling.include_thoughts",
+            LossAction::Drop,
+            MODEL_REJECTS_DISABLED_THINKING,
+        );
+
+        let (body, _, decoded, again, again_report) = round_trip(
+            "claude-sonnet-5-5",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(false);
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        let between = json!({"type": "between_tools"});
+        assert_eq!(body.get("thinking"), Some(&between), "{body}");
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("high")
+        );
+        assert!(decoded.sampling.include_thoughts.is_none());
+        assert_eq!(decoded.sampling.messages_thinking, Some(between.clone()));
+        assert_eq!(decoded.sampling.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(again.get("thinking"), Some(&between), "{again}");
+        assert_event(
+            &again_report,
+            "sampling.messages_thinking",
+            LossAction::Preserve,
+            "messages thinking",
+        );
+
+        let (decoded, replayed, _) = replay_disabled("claude-sonnet-5-5");
+        assert_eq!(decoded.sampling.include_thoughts, Some(false));
+        assert_eq!(replayed.get("thinking"), Some(&between), "{replayed}");
+        assert_ne!(
+            replayed.pointer("/thinking/type").and_then(Value::as_str),
+            Some("disabled")
+        );
+
+        let (body, report, decoded, again, again_report) = round_trip(
+            "claude-fable-5-2",
+            IrSampling::patch(|sampling| {
+                sampling.thinking_budget = Some(2048);
+                sampling.temperature = Some(0.2);
+                sampling.top_k = Some(5);
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{body}"
+        );
+        assert!(body.get("temperature").is_none(), "{body}");
+        assert!(body.get("top_k").is_none(), "{body}");
+        assert_event(
+            &report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+        );
+        assert_event(
+            &report,
+            "sampling.top_k",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_K,
+        );
+        assert!(decoded.sampling.temperature.is_none());
+        assert!(decoded.sampling.top_k.is_none());
+        assert_eq!(
+            decoded.sampling.messages_thinking,
+            Some(json!({"type": "adaptive"}))
+        );
+        assert_eq!(
+            again.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{again}"
+        );
+        assert!(again.get("temperature").is_none(), "{again}");
+        assert!(again.get("top_k").is_none(), "{again}");
+        assert_no_detail(&again_report, super::MODEL_REJECTS_TEMPERATURE);
+
+        let (body, report, decoded, again, again_report) = round_trip(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.thinking_budget = Some(2048);
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("max"),
+            "{body}"
+        );
+        assert_event(
+            &report,
+            "sampling.reasoning_effort",
+            LossAction::Degrade,
+            super::MODEL_REJECTS_EFFORT_XHIGH,
+        );
+        assert_eq!(decoded.sampling.reasoning_effort.as_deref(), Some("max"));
+        assert_eq!(
+            again
+                .pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("max"),
+            "{again}"
+        );
+        assert_event(
+            &again_report,
+            "sampling.reasoning_effort",
+            LossAction::Preserve,
+            "messages output_config.effort",
+        );
+        assert_no_detail(&again_report, super::MODEL_REJECTS_EFFORT_XHIGH);
+
+        for model in ["claude-haiku-5-5", "claude-opus-4-6"] {
+            let (decoded, replayed, _) = replay_disabled(model);
+            assert_eq!(decoded.sampling.include_thoughts, Some(false));
+            assert_eq!(
+                replayed.get("thinking"),
+                Some(&json!({"type": "disabled"})),
+                "{model} {replayed}"
+            );
         }
     }
 

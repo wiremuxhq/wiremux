@@ -6,32 +6,40 @@ policy. This file is a render of the private table in
 `crates/wiremux/src/map/matrix.rs`.
 
 <!-- model-matrix:start -->
-| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Chat stop | GPT-5 sampling | Gemini thinking | Chat max tokens | Status | Tracks |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `claude-opus-4-7` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 823 |
-| `claude-opus-4-8` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 823 |
-| `claude-opus-5` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 823 |
-| `claude-sonnet-5` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 823 |
-| `claude-fable-5` | messages | hyphen family | adaptive, reject manual | omit | force auto |  |  |  |  | contract | 856 |
-| `claude-mythos-5` | messages | hyphen family | adaptive, reject manual | omit | force auto |  |  |  |  | contract | 856 |
-| `claude-haiku-5-5` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  | contract | 857 |
-| `claude-opus-4-6` | messages | hyphen family | adaptive, deprecated budget | write disabled | keep |  |  |  |  | contract | 858 |
-| `claude-sonnet-4-6` | messages | hyphen family | adaptive, deprecated budget | write disabled | keep |  |  |  |  | contract | 858 |
-| `claude-opus-5-5` | messages | hyphen family | adaptive, reject manual | write disabled | force auto |  |  |  |  | contract | 823 |
-| `claude-sonnet-5-5` | messages | hyphen family | adaptive, reject manual | write disabled | force auto |  |  |  |  | contract | 823 |
-| `o3` | openai leaf | hyphen family except `o3-mini` |  |  |  | drop |  |  |  | contract | 823 |
-| `o4-mini` | openai leaf | hyphen family |  |  |  | drop |  |  |  | contract | 823 |
-| `o1` | openai leaf | hyphen family |  |  |  |  |  |  | max completion | contract |  |
-| `o3` | openai leaf | hyphen family |  |  |  |  |  |  | max completion | contract |  |
-| `o4` | openai leaf | hyphen family |  |  |  |  |  |  | max completion | contract |  |
-| `gpt-5` | openai leaf | prefix `gpt-5` |  |  |  |  |  |  | max completion | contract |  |
-| `gpt-5` | openai leaf | exact |  |  |  |  | always |  |  | contract | 823 |
-| `gpt-5-20` | openai leaf | prefix `gpt-5-20` |  |  |  |  | always |  |  | contract |  |
-| `gpt-5-mini` | openai leaf | hyphen family |  |  |  |  | always |  |  | contract |  |
-| `gpt-5-nano` | openai leaf | hyphen family |  |  |  |  | always |  |  | contract |  |
-| `gpt-5.1` | openai leaf | hyphen family |  |  |  |  | unless effort none |  |  | contract | 823 |
-| `gpt-5.2` | openai leaf | hyphen family |  |  |  |  | unless effort none |  |  | contract |  |
-| `gemini-2` | gemini leaf | generation `2` |  |  |  |  |  | budget not level |  | contract | 811, 823 |
+A blank Messages sampling cell means keep. A blank Messages effort cell means write the trimmed effort unchanged.
+
+| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | GPT-5 sampling | Gemini thinking | Chat max tokens | Status | Tracks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `claude-opus-4-7` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  |  |  | contract | 823 |
+| `claude-opus-4-8` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  |  |  | contract | 823 |
+| `claude-opus-5` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  |  |  | contract | 823 |
+| `claude-sonnet-5` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  |  |  | contract | 823 |
+| `claude-fable-5` | messages | hyphen family | adaptive, reject manual | omit | force auto | keep |  |  |  |  |  | contract | 856 |
+| `claude-mythos-5` | messages | hyphen family | adaptive, reject manual | omit | force auto | keep |  |  |  |  |  | contract | 856 |
+| `claude-haiku-5-5` | messages | hyphen family | adaptive, reject manual | write disabled | keep |  |  |  |  |  |  | contract | 857 |
+| `claude-opus-4-6` | messages | hyphen family | adaptive, deprecated budget | write disabled | keep |  | xhigh to max |  |  |  |  | contract | 858, 867 |
+| `claude-sonnet-4-6` | messages | hyphen family | adaptive, deprecated budget | write disabled | keep |  | xhigh to max |  |  |  |  | contract | 858, 867 |
+| `claude-opus-5-5` | messages | hyphen family | adaptive, reject manual | omit | force auto |  |  |  |  |  |  | contract | 823, 865 |
+| `claude-sonnet-5-5` | messages | hyphen family | adaptive, reject manual | between_tools | force auto | reject |  |  |  |  |  | contract | 823, 865 |
+| `claude-opus-5-6` | messages | hyphen family | adaptive, reject manual | omit | force auto | reject |  |  |  |  |  | contract | 865 |
+| `claude-sonnet-5-6` | messages | hyphen family | adaptive, reject manual | omit | force auto | reject |  |  |  |  |  | contract | 865 |
+| `claude-fable-5-1` | messages | hyphen family | adaptive, reject manual | omit | force auto | reject |  |  |  |  |  | contract | 866 |
+| `claude-fable-5-2` | messages | hyphen family | adaptive, reject manual | omit | force auto | reject |  |  |  |  |  | contract | 866 |
+| `claude-mythos-5-1` | messages | hyphen family | adaptive, reject manual | omit | force auto | reject |  |  |  |  |  | contract | 866 |
+| `claude-mythos-5-2` | messages | hyphen family | adaptive, reject manual | omit | force auto | reject |  |  |  |  |  | contract | 866 |
+| `o3` | openai leaf | hyphen family except `o3-mini` |  |  |  |  |  | drop |  |  |  | contract | 823 |
+| `o4-mini` | openai leaf | hyphen family |  |  |  |  |  | drop |  |  |  | contract | 823 |
+| `o1` | openai leaf | hyphen family |  |  |  |  |  |  |  |  | max completion | contract |  |
+| `o3` | openai leaf | hyphen family |  |  |  |  |  |  |  |  | max completion | contract |  |
+| `o4` | openai leaf | hyphen family |  |  |  |  |  |  |  |  | max completion | contract |  |
+| `gpt-5` | openai leaf | prefix `gpt-5` |  |  |  |  |  |  |  |  | max completion | contract |  |
+| `gpt-5` | openai leaf | exact |  |  |  |  |  |  | always |  |  | contract | 823 |
+| `gpt-5-20` | openai leaf | prefix `gpt-5-20` |  |  |  |  |  |  | always |  |  | contract |  |
+| `gpt-5-mini` | openai leaf | hyphen family |  |  |  |  |  |  | always |  |  | contract |  |
+| `gpt-5-nano` | openai leaf | hyphen family |  |  |  |  |  |  | always |  |  | contract |  |
+| `gpt-5.1` | openai leaf | hyphen family |  |  |  |  |  |  | unless effort none |  |  | contract | 823 |
+| `gpt-5.2` | openai leaf | hyphen family |  |  |  |  |  |  | unless effort none |  |  | contract |  |
+| `gemini-2` | gemini leaf | generation `2` |  |  |  |  |  |  |  | budget not level |  | contract | 811, 823 |
 
 ## Negative ids
 
@@ -49,6 +57,22 @@ policy. This file is a render of the private table in
 - `claude-haiku-50`
 - `claude-haiku-5`
 - `claude-haiku-5-50`
+- `myclaude-opus-5-6`
+- `myclaude-sonnet-5-6`
+- `myclaude-fable-5-2`
+- `claude-opus-4-6extra`
+- `claude-sonnet-4-6extra`
+
+## Shorter-row ids
+
+These ids match a shorter contract row. They are not default encode.
+
+- `claude-opus-5-50` stays on `claude-opus-5`
+- `claude-sonnet-5-50` stays on `claude-sonnet-5`
+- `claude-fable-5-10` stays on `claude-fable-5`
+- `claude-fable-5-1extra` stays on `claude-fable-5`
+- `claude-mythos-5-10` stays on `claude-mythos-5`
+- `claude-opus-5-6extra` stays on `claude-opus-5`
 
 ## Not model gates
 

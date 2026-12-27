@@ -5,9 +5,11 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::matrix::{
-    DisabledThinking, MODEL_FORCES_TOOL_CHOICE_AUTO, MODEL_REJECTS_DISABLED_THINKING,
-    MODEL_REJECTS_ENABLED_THINKING, MODEL_SHOULD_USE_ADAPTIVE_THINKING, RequestedThinking,
-    ToolChoicePolicy, messages_policy,
+    BETWEEN_TOOLS_OMITS_BUDGET, DisabledThinking, EffortWrite, MODEL_FORCES_TOOL_CHOICE_AUTO,
+    MODEL_REJECTS_DISABLED_THINKING, MODEL_REJECTS_EFFORT_XHIGH, MODEL_REJECTS_ENABLED_THINKING,
+    MODEL_REJECTS_TEMPERATURE, MODEL_REJECTS_TOP_K, MODEL_REJECTS_TOP_P,
+    MODEL_SHOULD_USE_ADAPTIVE_THINKING, MessagesEffort, MessagesPolicy, MessagesSampling,
+    RequestedThinking, ToolChoicePolicy, messages_effort_write, messages_policy,
 };
 use super::tools::{PreparedTool, decode_tool};
 use super::{
@@ -2191,9 +2193,11 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     if let Some(stream) = s.stream {
         body["stream"] = json!(stream);
     }
-    let suppress_effort = encode_thinking(&ir.model, s, body, report);
-    omit_sampling_rejected_by_thinking(s, body, report);
-    omit_forced_tool_choice_rejected_by_model(&ir.model, body, report);
+    let policy = messages_policy(&ir.model);
+    let suppress_effort = encode_thinking(&policy, s, body, report);
+    omit_sampling_rejected_by_thinking(&policy, s, body, report);
+    omit_forced_tool_choice_rejected_by_model(policy.tool, body, report);
+    omit_sampling_rejected_by_model(policy.sampling, s, body, report);
     if s.json_schema_strict.is_some() {
         report.record("sampling.json_schema_strict", LossAction::Drop, "no slot");
     }
@@ -2224,7 +2228,7 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     if !s.include.is_empty() {
         report.record("sampling.include", LossAction::Drop, "no slot");
     }
-    encode_output_config(s, body, report, suppress_effort);
+    encode_output_config(s, body, report, suppress_effort, policy.effort);
     if s.json_object == Some(true) {
         report.record("sampling.json_object", LossAction::Drop, "no slot");
     }
@@ -2238,6 +2242,7 @@ fn encode_output_config(
     body: &mut Value,
     report: &mut LossReport,
     suppress_effort: bool,
+    effort_policy: MessagesEffort,
 ) {
     let mut out = serde_json::Map::new();
     // One flag, so a native object and an omitted thinking key cannot disagree.
@@ -2245,10 +2250,21 @@ fn encode_output_config(
         && let Some(effort) = s
             .reasoning_effort
             .as_deref()
-            .map(str::trim)
-            .filter(|effort| !effort.is_empty())
+            .filter(|effort| !effort.trim().is_empty())
     {
-        out.insert("effort".into(), json!(effort));
+        match messages_effort_write(effort_policy, effort) {
+            EffortWrite::AsIs(trimmed) => {
+                out.insert("effort".into(), json!(trimmed));
+            }
+            EffortWrite::MaxForXHigh => {
+                out.insert("effort".into(), json!("max"));
+                report.record(
+                    "sampling.reasoning_effort",
+                    LossAction::Degrade,
+                    MODEL_REJECTS_EFFORT_XHIGH,
+                );
+            }
+        }
     }
     if let Some(schema) = &s.json_schema {
         if schema.is_object() {
@@ -2286,7 +2302,12 @@ const MESSAGES_DEFAULT_THINKING_BUDGET: u32 = 10240;
 /// Returns whether `output_config.effort` must be suppressed.
 /// A native adaptive or between_tools object is copied through.
 /// Effort alone does not invent a budget.
-fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut LossReport) -> bool {
+fn encode_thinking(
+    policy: &MessagesPolicy,
+    s: &IrSampling,
+    body: &mut Value,
+    report: &mut LossReport,
+) -> bool {
     if let Some(native) = s.messages_thinking.as_ref().filter(|thinking| {
         thinking
             .get("type")
@@ -2334,11 +2355,7 @@ fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut L
                     "thinking disabled",
                 );
             } else {
-                report.record(
-                    "sampling.reasoning_effort",
-                    LossAction::Preserve,
-                    "messages output_config.effort",
-                );
+                preserve_written_effort(policy.effort, s.reasoning_effort.as_deref(), report);
             }
         }
         return s.include_thoughts == Some(false);
@@ -2350,13 +2367,12 @@ fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut L
             "not adaptive or between_tools",
         );
     }
-    let policy = messages_policy(model);
     let effort = s
         .reasoning_effort
         .as_deref()
         .filter(|effort| !effort.trim().is_empty());
     if s.include_thoughts == Some(false) {
-        return encode_thinking_disabled(policy.disabled, s, effort, body, report);
+        return encode_thinking_disabled(policy, s, effort, body, report);
     }
     let want_enable = s.include_thoughts == Some(true)
         || s.max_reasoning_tokens.is_some()
@@ -2366,24 +2382,60 @@ fn encode_thinking(model: &str, s: &IrSampling, body: &mut Value, report: &mut L
     }
     match policy.requested {
         RequestedThinking::AdaptiveRejectManual => {
-            write_adaptive(MODEL_REJECTS_ENABLED_THINKING, s, effort, body, report);
+            write_adaptive(
+                MODEL_REJECTS_ENABLED_THINKING,
+                policy.effort,
+                s,
+                effort,
+                body,
+                report,
+            );
         }
         RequestedThinking::AdaptiveDeprecatedBudget => {
-            write_adaptive(MODEL_SHOULD_USE_ADAPTIVE_THINKING, s, effort, body, report);
+            write_adaptive(
+                MODEL_SHOULD_USE_ADAPTIVE_THINKING,
+                policy.effort,
+                s,
+                effort,
+                body,
+                report,
+            );
         }
-        RequestedThinking::EnabledBudget => write_enabled_budget(s, effort, body, report),
+        RequestedThinking::EnabledBudget => {
+            write_enabled_budget(policy.effort, s, effort, body, report)
+        }
     }
     false
 }
 
+fn preserve_written_effort(
+    effort_policy: MessagesEffort,
+    effort: Option<&str>,
+    report: &mut LossReport,
+) {
+    let Some(effort) = effort else {
+        return;
+    };
+    if matches!(
+        messages_effort_write(effort_policy, effort),
+        EffortWrite::AsIs(_)
+    ) {
+        report.record(
+            "sampling.reasoning_effort",
+            LossAction::Preserve,
+            "messages output_config.effort",
+        );
+    }
+}
+
 fn encode_thinking_disabled(
-    disabled: DisabledThinking,
+    policy: &MessagesPolicy,
     s: &IrSampling,
     effort: Option<&str>,
     body: &mut Value,
     report: &mut LossReport,
 ) -> bool {
-    match disabled {
+    match policy.disabled {
         DisabledThinking::Omit => {
             report.record(
                 "sampling.include_thoughts",
@@ -2404,13 +2456,31 @@ fn encode_thinking_disabled(
                     MODEL_REJECTS_DISABLED_THINKING,
                 );
             }
-            if effort.is_some() {
+            preserve_written_effort(policy.effort, effort, report);
+            false
+        }
+        DisabledThinking::BetweenTools => {
+            body["thinking"] = json!({ "type": "between_tools" });
+            report.record(
+                "sampling.include_thoughts",
+                LossAction::Preserve,
+                "messages thinking",
+            );
+            if s.thinking_budget.is_some() {
                 report.record(
-                    "sampling.reasoning_effort",
-                    LossAction::Preserve,
-                    "messages output_config.effort",
+                    "sampling.thinking_budget",
+                    LossAction::Drop,
+                    BETWEEN_TOOLS_OMITS_BUDGET,
                 );
             }
+            if s.max_reasoning_tokens.is_some() {
+                report.record(
+                    "sampling.max_reasoning_tokens",
+                    LossAction::Drop,
+                    BETWEEN_TOOLS_OMITS_BUDGET,
+                );
+            }
+            preserve_written_effort(policy.effort, effort, report);
             false
         }
         DisabledThinking::WriteDisabled => {
@@ -2448,6 +2518,7 @@ fn encode_thinking_disabled(
 
 fn write_adaptive(
     budget_detail: &str,
+    effort_policy: MessagesEffort,
     s: &IrSampling,
     effort: Option<&str>,
     body: &mut Value,
@@ -2471,16 +2542,11 @@ fn write_adaptive(
     if s.thinking_budget.is_some() {
         report.record("sampling.thinking_budget", LossAction::Drop, budget_detail);
     }
-    if effort.is_some() {
-        report.record(
-            "sampling.reasoning_effort",
-            LossAction::Preserve,
-            "messages output_config.effort",
-        );
-    }
+    preserve_written_effort(effort_policy, effort, report);
 }
 
 fn write_enabled_budget(
+    effort_policy: MessagesEffort,
     s: &IrSampling,
     effort: Option<&str>,
     body: &mut Value,
@@ -2521,13 +2587,7 @@ fn write_enabled_budget(
             "messages thinking.budget_tokens",
         );
     }
-    if effort.is_some() {
-        report.record(
-            "sampling.reasoning_effort",
-            LossAction::Preserve,
-            "messages output_config.effort",
-        );
-    }
+    preserve_written_effort(effort_policy, effort, report);
     let current = body.get("max_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
     if current <= budget {
         let raised = budget.saturating_add(MESSAGES_DEFAULT_COMPLETION_TOKENS);
@@ -2540,12 +2600,20 @@ fn write_enabled_budget(
     }
 }
 
-fn omit_sampling_rejected_by_thinking(s: &IrSampling, body: &mut Value, report: &mut LossReport) {
+fn omit_sampling_rejected_by_thinking(
+    policy: &MessagesPolicy,
+    s: &IrSampling,
+    body: &mut Value,
+    report: &mut LossReport,
+) {
     let thinking_on = body
         .pointer("/thinking/type")
         .and_then(Value::as_str)
         .is_some_and(|kind| kind == "enabled");
     if !thinking_on {
+        if policy.sampling == MessagesSampling::Reject {
+            return;
+        }
         // Anthropic 2023-06-01 rejects a body that sets both.
         if s.temperature.is_some() && s.top_p.is_some() {
             if let Some(obj) = body.as_object_mut() {
@@ -2596,12 +2664,39 @@ fn omit_sampling_rejected_by_thinking(s: &IrSampling, body: &mut Value, report: 
     }
 }
 
-fn omit_forced_tool_choice_rejected_by_model(
-    model: &str,
+fn omit_sampling_rejected_by_model(
+    sampling: MessagesSampling,
+    s: &IrSampling,
     body: &mut Value,
     report: &mut LossReport,
 ) {
-    if messages_policy(model).tool != ToolChoicePolicy::ForceAuto {
+    if sampling != MessagesSampling::Reject {
+        return;
+    }
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if s.temperature.is_some() && obj.remove("temperature").is_some() {
+        report.record(
+            "sampling.temperature",
+            LossAction::Drop,
+            MODEL_REJECTS_TEMPERATURE,
+        );
+    }
+    if s.top_p.is_some() && obj.remove("top_p").is_some() {
+        report.record("sampling.top_p", LossAction::Drop, MODEL_REJECTS_TOP_P);
+    }
+    if s.top_k.is_some() && obj.remove("top_k").is_some() {
+        report.record("sampling.top_k", LossAction::Drop, MODEL_REJECTS_TOP_K);
+    }
+}
+
+fn omit_forced_tool_choice_rejected_by_model(
+    tool: ToolChoicePolicy,
+    body: &mut Value,
+    report: &mut LossReport,
+) {
+    if tool != ToolChoicePolicy::ForceAuto {
         return;
     }
     let kind = body.pointer("/tool_choice/type").and_then(Value::as_str);
