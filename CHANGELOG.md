@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.5](https://github.com/wiremuxhq/wiremux/compare/v0.12.4...v0.12.5) (2026-12-26)
+
+
+### Bug Fixes
+
+* encode model policy from one matrix ([#863](https://github.com/wiremuxhq/wiremux/issues/863)) ([66602fd](https://github.com/wiremuxhq/wiremux/commit/66602fd5fe78034850b6baaafa584f1a6c1f857f)), refs [#856](https://github.com/wiremuxhq/wiremux/issues/856) [#857](https://github.com/wiremuxhq/wiremux/issues/857) [#858](https://github.com/wiremuxhq/wiremux/issues/858)
+* send adaptive thinking for newer Claude families ([#859](https://github.com/wiremuxhq/wiremux/issues/859)) ([e4e7cf7](https://github.com/wiremuxhq/wiremux/commit/e4e7cf7db1c5e46acadcac6c1d72ab3bd07de5fc)), refs [#856](https://github.com/wiremuxhq/wiremux/issues/856) [#857](https://github.com/wiremuxhq/wiremux/issues/857) [#858](https://github.com/wiremuxhq/wiremux/issues/858)
+
 ## [0.12.4](https://github.com/wiremuxhq/wiremux/compare/v0.12.3...v0.12.4) (2026-12-25)
 
 
