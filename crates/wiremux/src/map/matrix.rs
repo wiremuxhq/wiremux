@@ -1133,6 +1133,32 @@ fn consume_reasoning_effort_cell() -> String {
 }
 
 #[cfg(test)]
+fn gemini_drop_xhigh_names() -> Vec<String> {
+    let mut rows: Vec<&MatrixRow> = MATRIX
+        .iter()
+        .filter(|row| row.gemini_xhigh == Some(GeminiXHigh::Drop))
+        .collect();
+    rows.sort_by_key(|row| row.doc_order);
+    rows.iter().map(|row| format!("`{}`", row.stem)).collect()
+}
+
+#[cfg(test)]
+fn consume_gemini_max_reasoning_tokens_cell() -> String {
+    format!(
+        "`thinkingBudget` when `thinking_budget` is unset and no `thinkingLevel` is parsed. Gemini 2.x keeps that budget and drops the level. Generation 2 means the digits after `gemini-` are exactly `2`, including a `-` immediately before `gemini-`. On {}, a trimmed effort of `xhigh` or `x-high` is parsed as a level and then omitted. The paired budget is dropped before that omit. The budget detail is `thinking_budget and thinking_level are not supported together`. The level detail is `{MODEL_REJECTS_THINKING_LEVEL_XHIGH}`. The body has neither `thinkingBudget` nor `thinkingLevel`. Every other model drops the budget when a level is written. `gemini-3-pro` still writes `thinkingLevel` `xhigh`.",
+        english_list(&gemini_drop_xhigh_names())
+    )
+}
+
+#[cfg(test)]
+fn consume_gemini_reasoning_effort_cell() -> String {
+    format!(
+        "`thinkingLevel` for `low`, `medium`, `high`, `minimal`, and `xhigh`. Gemini 2.x drops the level. {} omit `thinkingLevel` when the trimmed effort is `xhigh` or `x-high`. The loss detail is `{MODEL_REJECTS_THINKING_LEVEL_XHIGH}`. That omit does not rewrite `xhigh` to `high` and does not write `thinkingBudget`. A paired budget is dropped first, with detail `thinking_budget and thinking_level are not supported together`, so the body has neither field. Every other model drops `thinkingBudget` when the level is written. `gemini-3-pro` and `gemini-3.50` still write `thinkingLevel` `xhigh`. `gemini-3.50` is not `gemini-3.5-flash`. `gemini-3-flash-preview` matches `gemini-3-flash`. `gemini-3.1-pro-preview` matches `gemini-3.1-pro`. Any other nonempty effort is not written.",
+        english_list(&gemini_drop_xhigh_names())
+    )
+}
+
+#[cfg(test)]
 fn label_or<'a, T>(value: Option<T>, label: fn(T) -> &'a str) -> &'a str {
     value.map(label).unwrap_or("")
 }
@@ -2974,6 +3000,21 @@ mod tests {
         assert_eq!(digits, Some("2"));
         let gemini = markdown_cell(notes, "`max_reasoning_tokens`", 3);
         assert!(gemini.contains("exactly `2`"), "{gemini}");
+        let gemini_max_exact = "`thinkingBudget` when `thinking_budget` is unset and no `thinkingLevel` is parsed. Gemini 2.x keeps that budget and drops the level. Generation 2 means the digits after `gemini-` are exactly `2`, including a `-` immediately before `gemini-`. On `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro`, `gemini-3.1-flash-lite`, and `gemini-3-flash`, a trimmed effort of `xhigh` or `x-high` is parsed as a level and then omitted. The paired budget is dropped before that omit. The budget detail is `thinking_budget and thinking_level are not supported together`. The level detail is `model rejects thinkingLevel xhigh`. The body has neither `thinkingBudget` nor `thinkingLevel`. Every other model drops the budget when a level is written. `gemini-3-pro` still writes `thinkingLevel` `xhigh`.";
+        assert_eq!(
+            super::consume_gemini_max_reasoning_tokens_cell(),
+            gemini_max_exact
+        );
+        assert_eq!(gemini, super::consume_gemini_max_reasoning_tokens_cell());
+        let gemini_effort_exact = "`thinkingLevel` for `low`, `medium`, `high`, `minimal`, and `xhigh`. Gemini 2.x drops the level. `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro`, `gemini-3.1-flash-lite`, and `gemini-3-flash` omit `thinkingLevel` when the trimmed effort is `xhigh` or `x-high`. The loss detail is `model rejects thinkingLevel xhigh`. That omit does not rewrite `xhigh` to `high` and does not write `thinkingBudget`. A paired budget is dropped first, with detail `thinking_budget and thinking_level are not supported together`, so the body has neither field. Every other model drops `thinkingBudget` when the level is written. `gemini-3-pro` and `gemini-3.50` still write `thinkingLevel` `xhigh`. `gemini-3.50` is not `gemini-3.5-flash`. `gemini-3-flash-preview` matches `gemini-3-flash`. `gemini-3.1-pro-preview` matches `gemini-3.1-pro`. Any other nonempty effort is not written.";
+        assert_eq!(
+            super::consume_gemini_reasoning_effort_cell(),
+            gemini_effort_exact
+        );
+        assert_eq!(
+            markdown_cell(notes, "`reasoning_effort`", 3),
+            super::consume_gemini_reasoning_effort_cell()
+        );
         let paragraph = "Changing Messages `thinking` from `type` `enabled` with `budget_tokens` to `type` `adaptive`, omitting `thinking` when `include_thoughts` is false, or replacing `thinking.type` `disabled` with no `thinking` key or with `type` `between_tools`, changes the request body. Dropping `temperature`, `top_p`, or `top_k`, writing `max` instead of `xhigh`, or sending `tool_choice` `auto` instead of `any` or `tool` on Opus 5.6 and Sonnet 5.6, changes the body too. Sonnet 5.5 and the Fable and Mythos rows already sent that `auto`. Their tool body is not a new miss. The first request after that change misses the prompt cache. That miss is accepted.";
         assert!(notes.contains(paragraph));
         assert!(notes.contains("model-matrix.md"));

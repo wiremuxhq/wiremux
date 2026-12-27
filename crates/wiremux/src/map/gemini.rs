@@ -1869,9 +1869,11 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
 }
 
 /// Google returns 400 when `thinkingBudget` and `thinkingLevel` are both
-/// set. Gemini 2.x keeps the budget. Every other model keeps the level.
+/// set. Gemini 2.x keeps the budget and drops the level. Other models
+/// keep the level and drop the budget. Rows that drop xhigh then omit
+/// `thinkingLevel` `xhigh` and do not put the budget back.
 /// `includeThoughts` is independent and stays either way. A budget with
-/// no level is still written.
+/// no parsed level is still written.
 fn push_thinking_config(model: &str, s: &IrSampling, cfg: &mut Value, report: &mut LossReport) {
     let budget_value = s.thinking_budget.or(s.max_reasoning_tokens);
     let parsed_level = s

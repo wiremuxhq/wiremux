@@ -149,7 +149,8 @@ pub struct IrSampling {
     /// rewrite `xhigh` to `high`. Rows that drop xhigh omit `thinkingLevel`
     /// when the trimmed effort is `xhigh` or `x-high` and record
     /// `model rejects thinkingLevel xhigh`. That omit does not write
-    /// `thinkingBudget`. Other models still emit `xhigh`. That level omits
+    /// `thinkingBudget`. A paired budget was already dropped, so the body
+    /// has neither field. Other models still emit `xhigh`. That level omits
     /// `thinkingBudget`, except on Gemini 2.x, which accepts a budget and
     /// not a level, including when `-` sits immediately before `gemini-`.
     /// Converse encode
@@ -171,9 +172,11 @@ pub struct IrSampling {
     /// `budget_tokens` and record `model rejects thinking.type enabled`.
     /// Gemini encode emits it as
     /// `thinkingConfig.thinkingBudget` when `thinking_budget` is unset
-    /// and no `thinkingLevel` is written. Gemini 2.x still uses it as
-    /// the budget when a level is also set, including when `-` sits
-    /// immediately before `gemini-`. Chat Completions and
+    /// and no `thinkingLevel` is parsed. Gemini 2.x still keeps the
+    /// budget when a level is also set, including a `-` immediately
+    /// before `gemini-`. Rows that drop xhigh parse `xhigh` as a level,
+    /// drop this budget, then omit the level, so the body has neither
+    /// field. Chat Completions and
     /// Responses have no emit slot.
     pub max_reasoning_tokens: Option<u32>,
     /// JSON schema for structured output when the dialect has a slot.
