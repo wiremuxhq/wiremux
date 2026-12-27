@@ -87,15 +87,28 @@ pub struct IrSampling {
     /// family is the same gate, so `sxs-o3-mini` and `xai/sxs-gpt-5.1`
     /// follow the bare id. `o30` is not `o3`. Decode accepts either key.
     /// Chat omits logprobs for gpt-5, gpt-5-mini, and gpt-5-nano, and for
-    /// gpt-5.1 and gpt-5.2 unless reasoning effort is none. Responses does
-    /// the same for temperature, top_p, and top_logprobs. A hyphen before
-    /// those gpt-5 ids is the same rule. gpt-5.1 is not the always-drop
-    /// rule. Ids that start with `gpt-5-20` follow the always-drop gpt-5
+    /// gpt-5.1, gpt-5.2, and gpt-5.4 unless reasoning effort is none.
+    /// Responses does the same for temperature, top_p, and top_logprobs.
+    /// An unless-effort row uses `model rejects temperature unless effort is none`,
+    /// `model rejects top_p unless effort is none`,
+    /// `model rejects logprobs unless effort is none`, and
+    /// `model rejects top_logprobs unless effort is none`.
+    /// An always-drop row uses `model rejects temperature`,
+    /// `model rejects top_p`, `model rejects logprobs`, and
+    /// `model rejects top_logprobs`. Effort none does not restore those
+    /// fields. A hyphen before those gpt-5 ids is the same rule.
+    /// gpt-5.1 is not the always-drop rule. `gpt-5.40` is not gpt-5.4.
+    /// Ids that start with `gpt-5-20` follow the always-drop gpt-5
     /// sampling rule.
     pub max_tokens: Option<u32>,
     /// Chat omits stop for o3 and o4-mini, including a `-` immediately
     /// before that id on the leaf. `o3-mini` still sends stop, including
-    /// `sxs-o3-mini`.
+    /// `sxs-o3-mini`. Chat also omits stop, presence_penalty, and
+    /// frequency_penalty for grok-4.7, grok-4.6, grok-4.5, grok-4.3, and
+    /// grok-4.20-multi-agent. Each set field is its own loss line:
+    /// `model rejects stop`, `model rejects presence_penalty`, or
+    /// `model rejects frequency_penalty`. `grok-4.70` is not grok-4.7.
+    /// Responses still has no stop slot.
     pub stop: Vec<String>,
     pub tool_choice: IrToolChoice,
     pub parallel_tool_calls: Option<bool>,
@@ -133,9 +146,13 @@ pub struct IrSampling {
     pub thinking_budget: Option<u32>,
     /// Dialect effort string (`low`, `high`, `xhigh`). Not a host enum.
     /// Gemini encode emits `thinkingConfig.thinkingLevel` and does not
-    /// rewrite `xhigh`. That level omits `thinkingBudget`, except on
-    /// Gemini 2.x, which accepts a budget and not a level, including when
-    /// `-` sits immediately before `gemini-`. Converse encode
+    /// rewrite `xhigh` to `high`. Rows that drop xhigh omit `thinkingLevel`
+    /// when the trimmed effort is `xhigh` or `x-high` and record
+    /// `model rejects thinkingLevel xhigh`. That omit does not write
+    /// `thinkingBudget`. Other models still emit `xhigh`. That level omits
+    /// `thinkingBudget`, except on Gemini 2.x, which accepts a budget and
+    /// not a level, including when `-` sits immediately before `gemini-`.
+    /// Converse encode
     /// emits `outputConfig.effort` (`low`/`medium`/`high`/`xhigh`/`max`;
     /// `x-high` degrades to `xhigh`). Messages Opus 4.6 and Sonnet 4.6
     /// write `max` when the trimmed effort is `xhigh` and record
@@ -216,10 +233,12 @@ pub struct IrSampling {
     /// Messages `metadata.user_id` stays on `user`. Gemini and Converse drop.
     pub metadata: BTreeMap<String, String>,
     /// Chat Completions `frequency_penalty`. Gemini `generationConfig.frequencyPenalty`.
-    /// Messages, Responses, and Converse drop.
+    /// Messages, Responses, and Converse drop. Chat also drops this for the
+    /// grok vendor floor with `model rejects frequency_penalty`.
     pub frequency_penalty: Option<f32>,
     /// Chat Completions `presence_penalty`. Gemini `generationConfig.presencePenalty`.
-    /// Messages, Responses, and Converse drop.
+    /// Messages, Responses, and Converse drop. Chat also drops this for the
+    /// grok vendor floor with `model rejects presence_penalty`.
     pub presence_penalty: Option<f32>,
     /// Chat Completions `seed`. Gemini `generationConfig.seed`.
     /// Messages, Responses, and Converse drop.

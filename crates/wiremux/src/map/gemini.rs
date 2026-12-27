@@ -1926,6 +1926,17 @@ fn push_thinking_config(model: &str, s: &IrSampling, cfg: &mut Value, report: &m
             THINKING_BUDGET_ONLY_MODEL,
         );
     }
+    // After the budget decision, so a rejected level does not write thinkingBudget.
+    if emitted_level.as_deref() == Some("xhigh")
+        && super::matrix::gemini_drops_thinking_level_xhigh(model)
+    {
+        emitted_level = None;
+        report.record(
+            "sampling.reasoning_effort",
+            LossAction::Drop,
+            super::matrix::MODEL_REJECTS_THINKING_LEVEL_XHIGH,
+        );
+    }
     if s.include_thoughts.is_some() || emit_budget.is_some() || emitted_level.is_some() {
         let mut tc = json!({});
         if let Some(include) = s.include_thoughts {
