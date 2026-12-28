@@ -1576,15 +1576,33 @@ fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Op
 
 fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
     let s = &ir.sampling;
+    let reject = super::matrix::converse_sampling_policy(&ir.model)
+        == super::matrix::MessagesSampling::Reject;
     let mut cfg = serde_json::Map::new();
     if let Some(n) = s.max_tokens {
         cfg.insert("maxTokens".into(), json!(n));
     }
     if let Some(t) = s.temperature {
-        cfg.insert("temperature".into(), super::json_f32(t));
+        if reject {
+            report.record(
+                "sampling.temperature",
+                LossAction::Drop,
+                super::matrix::MODEL_REJECTS_TEMPERATURE,
+            );
+        } else {
+            cfg.insert("temperature".into(), super::json_f32(t));
+        }
     }
     if let Some(p) = s.top_p {
-        cfg.insert("topP".into(), super::json_f32(p));
+        if reject {
+            report.record(
+                "sampling.top_p",
+                LossAction::Drop,
+                super::matrix::MODEL_REJECTS_TOP_P,
+            );
+        } else {
+            cfg.insert("topP".into(), super::json_f32(p));
+        }
     }
     if s.top_k.is_some() {
         report.record("sampling.top_k", LossAction::Drop, "no slot");

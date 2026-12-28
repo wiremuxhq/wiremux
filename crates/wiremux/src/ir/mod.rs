@@ -66,11 +66,15 @@ impl Default for IrRequest {
 #[non_exhaustive]
 pub struct IrSampling {
     /// Messages drops this when the model matrix sampling column is reject.
+    /// Converse drops `inferenceConfig.temperature` for those ids, and for
+    /// `grok-4.6` (including `us.xai.grok-4.6`) when Chat still sends it.
     /// The loss detail is `model rejects temperature`. That drop is not
     /// `thinking omits temperature`.
     pub temperature: Option<f32>,
     /// Messages drops this with `model rejects top_p` on a sampling reject
-    /// row. On other Messages ids, a set temperature still drops `top_p`
+    /// row. Converse drops `inferenceConfig.topP` for that same reject, and
+    /// for `grok-4.6`, with `model rejects top_p`.
+    /// On other Messages ids, a set temperature still drops `top_p`
     /// with `temperature and top_p cannot both be specified` when thinking
     /// is not `type` `enabled`.
     pub top_p: Option<f32>,
