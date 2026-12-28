@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.7](https://github.com/wiremuxhq/wiremux/compare/v0.12.6...v0.12.7) (2026-12-28)
+
+
+### Bug Fixes
+
+* name Gemini rows that omit thinkingLevel xhigh ([#878](https://github.com/wiremuxhq/wiremux/issues/878)) ([c17ac33](https://github.com/wiremuxhq/wiremux/commit/c17ac3385c9a2d052c0073f385d72c458b9f701c))
+* reject sampling and Chat extras at the vendor floor ([#876](https://github.com/wiremuxhq/wiremux/issues/876)) ([3a4e52b](https://github.com/wiremuxhq/wiremux/commit/3a4e52b3107bcb6db0eedf96281a92ef5026b55a))
+
 ## [0.12.6](https://github.com/wiremuxhq/wiremux/compare/v0.12.5...v0.12.6) (2026-12-27)
 
 
