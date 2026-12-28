@@ -142,8 +142,9 @@ pub(super) fn decode(value: &Value) -> Result<Option<IrStreamEvent>, MapError> {
 
 /// Vendor error when the chunk has no visible choice.
 ///
-/// `id`, `created`, and `finish_reason` are not a completion. Same rule
-/// as unary `decode_chat_complete`.
+/// `id`, `created`, and `finish_reason` are not a completion. An `error`
+/// object with no usable detail is `vendor error`. Same rule as unary
+/// `decode_chat_complete`.
 fn reject_bare_chat_error(value: &Value) -> Result<(), MapError> {
     if crate::completion::json_has_completion(value) {
         return Ok(());
@@ -151,11 +152,9 @@ fn reject_bare_chat_error(value: &Value) -> Result<(), MapError> {
     if let Some(text) = crate::completion::json_string_error(value) {
         return Err(MapError::Invalid(text.to_string()));
     }
-    if let Some(detail) = value
-        .get("error")
-        .filter(|err| err.is_object())
-        .and_then(crate::completion::error_object_detail)
-    {
+    if let Some(err) = value.get("error").filter(|err| err.is_object()) {
+        let detail = crate::completion::error_object_detail(err)
+            .unwrap_or_else(|| "vendor error".to_string());
         return Err(MapError::Invalid(detail));
     }
     Ok(())
@@ -916,6 +915,7 @@ pub(super) fn encode(ev: &IrStreamEvent) -> Result<RawSse, MapError> {
 mod tests {
     use super::super::{RawSse, decode_stream_events};
     use crate::ir::IrStreamEvent;
+    use crate::map::MapError;
     use wiremux_auth::Wire;
 
     fn profile() -> wiremux_auth::ResolvedProfile {
@@ -995,5 +995,30 @@ base_url = "http://127.0.0.1"
             )),
             "an empty choices array must keep system_fingerprint, got {fingerprint:?}"
         );
+    }
+
+    #[test]
+    fn decode_stream_events_rejects_empty_chat_error_object() {
+        let profile = profile();
+        for data in [
+            r#"{"error":{}}"#,
+            r#"{"id":"chatcmpl-1","created":1700000000,"error":{"type":"error"}}"#,
+        ] {
+            let err = decode_stream_events(
+                Wire::ChatCompletions,
+                &RawSse {
+                    event: None,
+                    data: data.into(),
+                },
+                &profile,
+            )
+            .expect_err("id and created must not hide an empty error");
+            match err {
+                MapError::Invalid(text) => {
+                    assert!(text.contains("vendor error"), "{data}: {text}");
+                }
+                other => panic!("expected Invalid, got {other}"),
+            }
+        }
     }
 }
