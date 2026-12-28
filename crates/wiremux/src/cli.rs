@@ -118,6 +118,16 @@ pub enum LoginPlan {
 
 /// Decide login without talking to a vendor.
 pub fn login_plan(profile: &ResolvedProfile) -> LoginPlan {
+    // `auth status` already says this profile needs no token. Listing
+    // `auth_scheme = "none"` as a remedy sends the person in a circle.
+    if profile.oauth.is_none() && matches!(profile.http.auth_scheme, Some(AuthScheme::None)) {
+        return LoginPlan::NotReady {
+            reason: format!(
+                "auth login does not apply to profile `{}` (auth_scheme is none)",
+                profile.id
+            ),
+        };
+    }
     let Some(oauth) = profile.oauth.as_ref() else {
         return LoginPlan::NotReady {
             reason: format!(
@@ -1608,7 +1618,32 @@ auth_scheme = "bearer"
                     "login plan must name the profile"
                 );
             }
-            other => panic!("expected not-ready, got {other:?}"),
+            other => panic!("expected NotReady, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn login_plan_auth_scheme_none_does_not_suggest_setting_none() {
+        let profile = parse_profile_str(
+            r#"
+schema_version = 1
+id = "ollama"
+wire = "chat-completions"
+auth_scheme = "none"
+"#,
+        )
+        .expect("parse");
+        match login_plan(&profile) {
+            LoginPlan::NotReady { reason } => {
+                assert!(reason.contains("does not apply"), "{reason}");
+                assert!(reason.contains("`ollama`"), "{reason}");
+                assert!(reason.contains("auth_scheme is none"), "{reason}");
+                assert!(
+                    !reason.contains("access_env"),
+                    "none profile must not list credential setup, got {reason}"
+                );
+            }
+            other => panic!("expected NotReady, got {other:?}"),
         }
     }
 
