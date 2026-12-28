@@ -33,6 +33,13 @@ pub(crate) struct MatrixRow {
     /// Ids the encode test must hit besides the generated probes.
     #[cfg_attr(not(test), allow(dead_code))]
     pub extra_probes: &'static [&'static str],
+    /// Id that must not match this row.
+    ///
+    /// Read by tests and by `render_model_matrix_markdown` only.
+    /// `resolve` and every encode function ignore it.
+    /// `extra_probes` is the opposite list: those ids must match.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub non_match: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -479,6 +486,7 @@ pub(crate) fn gemini_drops_thinking_level_xhigh(model: &str) -> bool {
         == GeminiXHigh::Drop
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn messages_row(
     stem: &'static str,
     doc_name: &'static str,
@@ -487,6 +495,7 @@ const fn messages_row(
     requested: RequestedThinking,
     disabled: DisabledThinking,
     tool: ToolChoicePolicy,
+    non_match: &'static str,
 ) -> MatrixRow {
     MatrixRow {
         stem,
@@ -510,6 +519,7 @@ const fn messages_row(
         status: RowStatus::Contract,
         tracks: &[],
         extra_probes: &[],
+        non_match,
     }
 }
 
@@ -540,6 +550,7 @@ const fn openai_row(
     gpt5_sampling: Option<Gpt5Sampling>,
     chat_max_tokens: Option<ChatMaxTokens>,
     tracks: &'static [u32],
+    non_match: &'static str,
 ) -> MatrixRow {
     MatrixRow {
         stem,
@@ -563,10 +574,11 @@ const fn openai_row(
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
+        non_match,
     }
 }
 
-const fn gemini_budget_row(tracks: &'static [u32]) -> MatrixRow {
+const fn gemini_budget_row(tracks: &'static [u32], non_match: &'static str) -> MatrixRow {
     MatrixRow {
         stem: "gemini-2",
         doc_name: "gemini-2",
@@ -589,10 +601,15 @@ const fn gemini_budget_row(tracks: &'static [u32]) -> MatrixRow {
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
+        non_match,
     }
 }
 
-const fn gemini_xhigh_row(stem: &'static str, tracks: &'static [u32]) -> MatrixRow {
+const fn gemini_xhigh_row(
+    stem: &'static str,
+    tracks: &'static [u32],
+    non_match: &'static str,
+) -> MatrixRow {
     MatrixRow {
         stem,
         doc_name: stem,
@@ -615,6 +632,7 @@ const fn gemini_xhigh_row(stem: &'static str, tracks: &'static [u32]) -> MatrixR
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
+        non_match,
     }
 }
 
@@ -630,6 +648,7 @@ const MATRIX: &[MatrixRow] = &[
                     RequestedThinking::AdaptiveRejectManual,
                     DisabledThinking::WriteDisabled,
                     ToolChoicePolicy::Keep,
+                    "claude-opus-4-70",
                 ),
                 MessagesSampling::Reject,
             ),
@@ -647,6 +666,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::WriteDisabled,
                 ToolChoicePolicy::Keep,
+                "claude-opus-4-80",
             ),
             MessagesSampling::Reject,
         ),
@@ -662,6 +682,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::WriteDisabled,
                 ToolChoicePolicy::Keep,
+                "claude-opus-50",
             ),
             MessagesSampling::Reject,
         ),
@@ -677,6 +698,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::WriteDisabled,
                 ToolChoicePolicy::Keep,
+                "claude-sonnet-50",
             ),
             MessagesSampling::Reject,
         ),
@@ -693,6 +715,7 @@ const MATRIX: &[MatrixRow] = &[
                     RequestedThinking::AdaptiveRejectManual,
                     DisabledThinking::Omit,
                     ToolChoicePolicy::ForceAuto,
+                    "claude-fable-50",
                 ),
                 MessagesSampling::Keep,
             ),
@@ -710,6 +733,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::Omit,
                 ToolChoicePolicy::ForceAuto,
+                "claude-mythos-50",
             ),
             MessagesSampling::Keep,
         ),
@@ -725,6 +749,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::WriteDisabled,
                 ToolChoicePolicy::Keep,
+                "claude-haiku-5-50",
             ),
             MessagesSampling::Reject,
         ),
@@ -740,6 +765,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveDeprecatedBudget,
                 DisabledThinking::WriteDisabled,
                 ToolChoicePolicy::Keep,
+                "claude-opus-4-60",
             ),
             MessagesEffort::XHighToMax,
         ),
@@ -755,6 +781,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveDeprecatedBudget,
                 DisabledThinking::WriteDisabled,
                 ToolChoicePolicy::Keep,
+                "claude-sonnet-4-60",
             ),
             MessagesEffort::XHighToMax,
         ),
@@ -771,6 +798,7 @@ const MATRIX: &[MatrixRow] = &[
                     RequestedThinking::AdaptiveRejectManual,
                     DisabledThinking::Omit,
                     ToolChoicePolicy::ForceAuto,
+                    "claude-opus-55",
                 ),
                 MessagesSampling::Keep,
             ),
@@ -789,6 +817,7 @@ const MATRIX: &[MatrixRow] = &[
                     RequestedThinking::AdaptiveRejectManual,
                     DisabledThinking::BetweenTools,
                     ToolChoicePolicy::ForceAuto,
+                    "claude-sonnet-55",
                 ),
                 MessagesSampling::Reject,
             ),
@@ -806,6 +835,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::Omit,
                 ToolChoicePolicy::ForceAuto,
+                "claude-opus-56",
             ),
             MessagesSampling::Reject,
         ),
@@ -821,6 +851,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::Omit,
                 ToolChoicePolicy::ForceAuto,
+                "claude-sonnet-56",
             ),
             MessagesSampling::Reject,
         ),
@@ -837,6 +868,7 @@ const MATRIX: &[MatrixRow] = &[
                     RequestedThinking::AdaptiveRejectManual,
                     DisabledThinking::Omit,
                     ToolChoicePolicy::ForceAuto,
+                    "claude-fable-51",
                 ),
                 MessagesSampling::Reject,
             ),
@@ -854,6 +886,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::Omit,
                 ToolChoicePolicy::ForceAuto,
+                "claude-fable-52",
             ),
             MessagesSampling::Reject,
         ),
@@ -869,6 +902,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::Omit,
                 ToolChoicePolicy::ForceAuto,
+                "claude-mythos-51",
             ),
             MessagesSampling::Reject,
         ),
@@ -884,6 +918,7 @@ const MATRIX: &[MatrixRow] = &[
                 RequestedThinking::AdaptiveRejectManual,
                 DisabledThinking::Omit,
                 ToolChoicePolicy::ForceAuto,
+                "claude-mythos-52",
             ),
             MessagesSampling::Reject,
         ),
@@ -896,6 +931,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         None,
         &[823],
+        "o3-mini",
     ),
     openai_row(
         "o4-mini",
@@ -904,6 +940,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         None,
         &[823],
+        "o4-mini0",
     ),
     openai_row(
         "o1",
@@ -912,6 +949,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         Some(ChatMaxTokens::MaxCompletion),
         &[],
+        "o10",
     ),
     openai_row(
         "o3",
@@ -920,6 +958,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         Some(ChatMaxTokens::MaxCompletion),
         &[],
+        "o30",
     ),
     openai_row(
         "o4",
@@ -928,6 +967,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         Some(ChatMaxTokens::MaxCompletion),
         &[],
+        "o40",
     ),
     openai_row(
         "gpt-5",
@@ -936,6 +976,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         Some(ChatMaxTokens::MaxCompletion),
         &[],
+        "gpt5",
     ),
     openai_row(
         "gpt-5",
@@ -944,6 +985,7 @@ const MATRIX: &[MatrixRow] = &[
         Some(Gpt5Sampling::Always),
         None,
         &[823],
+        "gpt-50",
     ),
     openai_row(
         "gpt-5-20",
@@ -952,6 +994,7 @@ const MATRIX: &[MatrixRow] = &[
         Some(Gpt5Sampling::Always),
         None,
         &[],
+        "gpt-520",
     ),
     openai_row(
         "gpt-5-mini",
@@ -960,6 +1003,7 @@ const MATRIX: &[MatrixRow] = &[
         Some(Gpt5Sampling::Always),
         None,
         &[],
+        "gpt-5-mini0",
     ),
     openai_row(
         "gpt-5-nano",
@@ -968,6 +1012,7 @@ const MATRIX: &[MatrixRow] = &[
         Some(Gpt5Sampling::Always),
         None,
         &[],
+        "gpt-5-nano0",
     ),
     openai_row(
         "gpt-5.1",
@@ -976,6 +1021,7 @@ const MATRIX: &[MatrixRow] = &[
         Some(Gpt5Sampling::UnlessEffortNone),
         None,
         &[823],
+        "gpt-5.10",
     ),
     openai_row(
         "gpt-5.2",
@@ -984,6 +1030,7 @@ const MATRIX: &[MatrixRow] = &[
         Some(Gpt5Sampling::UnlessEffortNone),
         None,
         &[],
+        "gpt-5.20",
     ),
     openai_row(
         "gpt-5.4",
@@ -992,6 +1039,7 @@ const MATRIX: &[MatrixRow] = &[
         Some(Gpt5Sampling::UnlessEffortNone),
         None,
         &[873],
+        "gpt-5.40",
     ),
     openai_row(
         "grok-4.7",
@@ -1000,6 +1048,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         None,
         &[875],
+        "grok-4.70",
     ),
     openai_row(
         "grok-4.6",
@@ -1008,6 +1057,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         None,
         &[875],
+        "grok-4.60",
     ),
     openai_row(
         "grok-4.5",
@@ -1016,6 +1066,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         None,
         &[875],
+        "grok-4.50",
     ),
     openai_row(
         "grok-4.3",
@@ -1024,6 +1075,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         None,
         &[875],
+        "grok-4.30",
     ),
     openai_row(
         "grok-4.20-multi-agent",
@@ -1032,13 +1084,14 @@ const MATRIX: &[MatrixRow] = &[
         None,
         None,
         &[875],
+        "grok-4.20-multi-agent0",
     ),
-    gemini_budget_row(&[811, 823]),
-    gemini_xhigh_row("gemini-3.5-flash", &[874]),
-    gemini_xhigh_row("gemini-3.5-flash-lite", &[874]),
-    gemini_xhigh_row("gemini-3.1-pro", &[874]),
-    gemini_xhigh_row("gemini-3.1-flash-lite", &[874]),
-    gemini_xhigh_row("gemini-3-flash", &[874]),
+    gemini_budget_row(&[811, 823], "gemini-20"),
+    gemini_xhigh_row("gemini-3.5-flash", &[874], "gemini-3.5-flash0"),
+    gemini_xhigh_row("gemini-3.5-flash-lite", &[874], "gemini-3.5-flashlite"),
+    gemini_xhigh_row("gemini-3.1-pro", &[874], "gemini-3.1-pro0"),
+    gemini_xhigh_row("gemini-3.1-flash-lite", &[874], "gemini-3.1-flash-lite0"),
+    gemini_xhigh_row("gemini-3-flash", &[874], "gemini-3-flash0"),
 ];
 
 #[cfg(test)]
@@ -1168,8 +1221,8 @@ fn render_model_matrix_markdown() -> String {
     let mut lines = vec![
         "A blank Messages sampling cell means keep. A blank Messages effort cell means write the trimmed effort unchanged. A blank Gemini xhigh cell means allow.".to_string(),
         String::new(),
-        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | GPT-5 sampling | Gemini thinking | Gemini xhigh | Chat max tokens | Status | Tracks |".to_string(),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
+        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | GPT-5 sampling | Gemini thinking | Gemini xhigh | Chat max tokens | Status | Tracks | Non-match |".to_string(),
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
     ];
     for row in MATRIX {
         let tracks = row
@@ -1179,7 +1232,7 @@ fn render_model_matrix_markdown() -> String {
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | `{}` |",
             row.stem,
             norm_label(row.norm),
             match_label(row.kind),
@@ -1195,6 +1248,7 @@ fn render_model_matrix_markdown() -> String {
             label_or(row.chat_max_tokens, max_label),
             status_label(row.status),
             tracks,
+            row.non_match,
         ));
     }
     lines.push(String::new());
@@ -1909,6 +1963,7 @@ mod tests {
             status: RowStatus::Gap { issue: 900 },
             tracks: &[],
             extra_probes: &[],
+            non_match: "claude-opus-4-50",
         };
         assert_eq!(
             super::messages_policy_from(&[gap], "claude-opus-4-5"),
@@ -5006,5 +5061,1489 @@ mod tests {
             assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
             assert_no_detail(&report, super::MODEL_REJECTS_THINKING_LEVEL_XHIGH);
         }
+    }
+
+    fn row_sets_policy(row: &MatrixRow) -> bool {
+        row.messages.requested.is_some()
+            || row.messages.disabled.is_some()
+            || row.messages.tool.is_some()
+            || row.messages.sampling.is_some()
+            || row.messages.effort.is_some()
+            || row.chat_stop.is_some()
+            || row.gpt5_sampling.is_some()
+            || row.chat_max_tokens.is_some()
+            || row.gemini_thinking.is_some()
+            || row.gemini_xhigh.is_some()
+    }
+
+    fn stem_without_last_hyphen(stem: &str) -> Option<String> {
+        let (head, tail) = stem.rsplit_once('-')?;
+        Some(format!("{head}{tail}"))
+    }
+
+    fn non_match_shape(row: &MatrixRow) -> bool {
+        let id = super::normalize(row.norm, row.non_match);
+        let stem0 = format!("{}0", row.stem);
+        match row.kind {
+            MatchKind::HyphenFamilyExcept { except } => id == except && id != stem0,
+            _ => {
+                id == stem0
+                    || stem_without_last_hyphen(row.stem).is_some_and(|smashed| id == smashed)
+            }
+        }
+    }
+
+    fn positive_probes(row: &MatrixRow) -> Vec<String> {
+        let stem = row.stem;
+        match row.norm {
+            IdNorm::Messages => messages_probes(row),
+            IdNorm::OpenAiLeaf => {
+                let mut probes = vec![
+                    stem.to_string(),
+                    format!("sxs-{stem}"),
+                    format!("xai/sxs-{stem}"),
+                ];
+                if !matches!(row.kind, MatchKind::Exact) {
+                    probes.push(format!("{stem}-20260101"));
+                }
+                probes.extend(row.extra_probes.iter().map(|probe| (*probe).to_string()));
+                probes
+            }
+            IdNorm::GeminiLeaf => {
+                let mut probes = vec![
+                    stem.to_string(),
+                    format!("sxs-{stem}"),
+                    format!("models/{stem}"),
+                    format!("{stem}:tuned"),
+                    format!("{stem}-20260101"),
+                ];
+                probes.extend(row.extra_probes.iter().map(|probe| (*probe).to_string()));
+                probes
+            }
+        }
+    }
+
+    fn column_winner<T: Copy>(
+        model: &str,
+        pick: impl Fn(&MatrixRow) -> Option<T>,
+    ) -> Option<&MatrixRow> {
+        let mut best_len = 0;
+        let mut best: Option<&MatrixRow> = None;
+        for row in MATRIX {
+            if matches!(row.status, RowStatus::Gap { .. }) {
+                continue;
+            }
+            if pick(row).is_none() || !super::row_matches(row, model) {
+                continue;
+            }
+            let len = row.stem.len();
+            if best.is_none() || len > best_len {
+                best = Some(row);
+                best_len = len;
+            }
+        }
+        best
+    }
+
+    fn assert_neighbor_wins<T>(
+        row: &MatrixRow,
+        column: &str,
+        pick: impl Fn(&MatrixRow) -> Option<T>,
+        special: impl Fn(T) -> bool,
+    ) where
+        T: Copy + PartialEq + std::fmt::Debug,
+    {
+        let Some(this_value) = pick(row) else {
+            return;
+        };
+        let Some(winner) = column_winner(row.non_match, &pick) else {
+            return;
+        };
+        let winner_value = pick(winner).expect("winner column");
+        let copied = winner.stem.len() <= row.stem.len()
+            || (special(this_value) && winner_value == this_value);
+        assert!(
+            !copied,
+            "{} {column}: {} follows `{}` ({winner_value:?}), row value {this_value:?}",
+            row.stem, row.non_match, winner.stem,
+        );
+    }
+
+    fn assert_neighbor_temperature(model: &str, sampling: MessagesSampling) {
+        let (body, report) = encode_messages(
+            model,
+            IrSampling::patch(|fields| {
+                fields.temperature = Some(0.2);
+            }),
+        );
+        match sampling {
+            MessagesSampling::Keep => {
+                assert!(near(&body, "temperature", 0.2), "{model} {body}");
+                assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+                assert_no_detail(&report, "thinking omits temperature");
+            }
+            MessagesSampling::Reject => {
+                assert!(body.get("temperature").is_none(), "{model} {body}");
+                assert_event(
+                    &report,
+                    "sampling.temperature",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TEMPERATURE,
+                );
+            }
+        }
+    }
+
+    fn assert_neighbor_top_p(model: &str, sampling: MessagesSampling) {
+        let (body, report) = encode_messages(
+            model,
+            IrSampling::patch(|fields| {
+                fields.top_p = Some(0.9);
+            }),
+        );
+        match sampling {
+            MessagesSampling::Keep => {
+                assert!(near(&body, "top_p", 0.9), "{model} {body}");
+                assert_no_detail(&report, super::MODEL_REJECTS_TOP_P);
+                assert_no_detail(&report, "thinking omits top_p");
+            }
+            MessagesSampling::Reject => {
+                assert!(body.get("top_p").is_none(), "{model} {body}");
+                assert_event(
+                    &report,
+                    "sampling.top_p",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TOP_P,
+                );
+            }
+        }
+    }
+
+    fn assert_neighbor_top_k(model: &str, sampling: MessagesSampling) {
+        let (body, report) = encode_messages(
+            model,
+            IrSampling::patch(|fields| {
+                fields.top_k = Some(5);
+            }),
+        );
+        match sampling {
+            MessagesSampling::Keep => {
+                assert_eq!(
+                    body.get("top_k").and_then(Value::as_u64),
+                    Some(5),
+                    "{model} {body}"
+                );
+                assert_no_detail(&report, super::MODEL_REJECTS_TOP_K);
+                assert_no_detail(&report, "thinking omits top_k");
+            }
+            MessagesSampling::Reject => {
+                assert!(body.get("top_k").is_none(), "{model} {body}");
+                assert_event(
+                    &report,
+                    "sampling.top_k",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TOP_K,
+                );
+            }
+        }
+    }
+
+    fn assert_neighbor_sampling(model: &str) {
+        let sampling = super::messages_policy(model).sampling;
+        assert_neighbor_temperature(model, sampling);
+        assert_neighbor_top_p(model, sampling);
+        assert_neighbor_top_k(model, sampling);
+    }
+
+    fn assert_neighbor_effort(model: &str) {
+        let (body, report) = encode_messages(
+            model,
+            IrSampling::patch(|fields| {
+                fields.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        match super::messages_policy(model).effort {
+            MessagesEffort::PassThrough => {
+                assert_eq!(
+                    body.pointer("/output_config/effort")
+                        .and_then(Value::as_str),
+                    Some("xhigh"),
+                    "{model} {body}"
+                );
+                assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
+            }
+            MessagesEffort::XHighToMax => {
+                assert_eq!(
+                    body.pointer("/output_config/effort")
+                        .and_then(Value::as_str),
+                    Some("max"),
+                    "{model} {body}"
+                );
+                assert_event(
+                    &report,
+                    "sampling.reasoning_effort",
+                    LossAction::Degrade,
+                    super::MODEL_REJECTS_EFFORT_XHIGH,
+                );
+            }
+        }
+    }
+
+    fn assert_penalties_kept(model: &str) {
+        let (body, report) = encode_on(
+            Wire::ChatCompletions,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.stop = vec!["END".into()];
+                sampling.presence_penalty = Some(0.1);
+                sampling.frequency_penalty = Some(0.2);
+            }),
+        );
+        assert_eq!(body.get("stop"), Some(&json!(["END"])), "{model} {body}");
+        assert!(near(&body, "presence_penalty", 0.1), "{model} {body}");
+        assert!(near(&body, "frequency_penalty", 0.2), "{model} {body}");
+        assert_no_detail(&report, super::MODEL_REJECTS_STOP);
+        assert_no_detail(&report, super::MODEL_REJECTS_PRESENCE_PENALTY);
+        assert_no_detail(&report, super::MODEL_REJECTS_FREQUENCY_PENALTY);
+    }
+
+    fn assert_penalties_dropped(model: &str) {
+        let (body, report) = encode_on(
+            Wire::ChatCompletions,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.stop = vec!["END".into()];
+                sampling.presence_penalty = Some(0.1);
+                sampling.frequency_penalty = Some(0.2);
+            }),
+        );
+        assert!(body.get("stop").is_none(), "{model} {body}");
+        assert!(body.get("presence_penalty").is_none(), "{model} {body}");
+        assert!(body.get("frequency_penalty").is_none(), "{model} {body}");
+        assert_event(
+            &report,
+            "sampling.stop",
+            LossAction::Drop,
+            super::MODEL_REJECTS_STOP,
+        );
+        assert_event(
+            &report,
+            "sampling.presence_penalty",
+            LossAction::Drop,
+            super::MODEL_REJECTS_PRESENCE_PENALTY,
+        );
+        assert_event(
+            &report,
+            "sampling.frequency_penalty",
+            LossAction::Drop,
+            super::MODEL_REJECTS_FREQUENCY_PENALTY,
+        );
+    }
+
+    fn assert_neighbor_gpt5(model: &str) {
+        let (body, report) = encode_on(
+            Wire::Responses,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.2);
+                sampling.top_p = Some(0.9);
+                sampling.reasoning_effort = Some("medium".into());
+            }),
+        );
+        match super::gpt5_sampling_from_rows(MATRIX, model) {
+            Gpt5Sampling::Allow => {
+                assert!(near(&body, "temperature", 0.2), "{model} {body}");
+                assert!(near(&body, "top_p", 0.9), "{model} {body}");
+                assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+                assert_no_detail(&report, super::MODEL_REJECTS_TOP_P);
+                assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE);
+                assert_no_detail(&report, super::MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE);
+            }
+            Gpt5Sampling::Always => {
+                assert!(body.get("temperature").is_none(), "{model} {body}");
+                assert!(body.get("top_p").is_none(), "{model} {body}");
+                assert_event(
+                    &report,
+                    "sampling.temperature",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TEMPERATURE,
+                );
+                assert_event(
+                    &report,
+                    "sampling.top_p",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TOP_P,
+                );
+            }
+            Gpt5Sampling::UnlessEffortNone => {
+                assert!(body.get("temperature").is_none(), "{model} {body}");
+                assert!(body.get("top_p").is_none(), "{model} {body}");
+                assert_event(
+                    &report,
+                    "sampling.temperature",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE,
+                );
+                assert_event(
+                    &report,
+                    "sampling.top_p",
+                    LossAction::Drop,
+                    super::MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE,
+                );
+            }
+        }
+    }
+
+    fn encode_messages_neighbor(row: &MatrixRow) {
+        let model = row.non_match;
+        let policy = super::messages_policy(model);
+        if row.messages.requested.is_some() {
+            assert_neighbor_wins(
+                row,
+                "messages.requested",
+                |candidate| candidate.messages.requested,
+                |value| !matches!(value, RequestedThinking::EnabledBudget),
+            );
+            assert_fixture_r(model, policy);
+        }
+        if row.messages.disabled.is_some() {
+            assert_neighbor_wins(
+                row,
+                "messages.disabled",
+                |candidate| candidate.messages.disabled,
+                |value| !matches!(value, DisabledThinking::WriteDisabled),
+            );
+            assert_fixture_d(model, policy);
+        }
+        if row.messages.tool.is_some() {
+            assert_neighbor_wins(
+                row,
+                "messages.tool",
+                |candidate| candidate.messages.tool,
+                |value| matches!(value, ToolChoicePolicy::ForceAuto),
+            );
+            assert_fixture_t(model, policy);
+        }
+        if row.messages.sampling.is_some() {
+            assert_neighbor_wins(
+                row,
+                "messages.sampling",
+                |candidate| candidate.messages.sampling,
+                |value| matches!(value, MessagesSampling::Reject),
+            );
+            assert_neighbor_sampling(model);
+        }
+        if row.messages.effort.is_some() {
+            assert_neighbor_wins(
+                row,
+                "messages.effort",
+                |candidate| candidate.messages.effort,
+                |value| matches!(value, MessagesEffort::XHighToMax),
+            );
+            assert_neighbor_effort(model);
+        }
+    }
+
+    fn encode_stop_neighbor(row: &MatrixRow) {
+        let Some(value) = row.chat_stop else {
+            return;
+        };
+        assert_neighbor_wins(
+            row,
+            "chat_stop",
+            |candidate| candidate.chat_stop,
+            |stop| matches!(stop, ChatStop::Drop | ChatStop::DropWithPenalties),
+        );
+        let model = row.non_match;
+        match super::chat_stop_policy(model) {
+            ChatStop::Send => match value {
+                ChatStop::DropWithPenalties => assert_penalties_kept(model),
+                ChatStop::Drop | ChatStop::Send => assert_stop(model, false),
+            },
+            ChatStop::Drop => assert_stop(model, true),
+            ChatStop::DropWithPenalties => assert_penalties_dropped(model),
+        }
+    }
+
+    fn encode_gpt5_neighbor(row: &MatrixRow) {
+        if row.gpt5_sampling.is_none() {
+            return;
+        }
+        assert_neighbor_wins(
+            row,
+            "gpt5_sampling",
+            |candidate| candidate.gpt5_sampling,
+            |value| matches!(value, Gpt5Sampling::Always | Gpt5Sampling::UnlessEffortNone),
+        );
+        assert_neighbor_gpt5(row.non_match);
+    }
+
+    fn encode_max_tokens_neighbor(row: &MatrixRow) {
+        if row.chat_max_tokens.is_none() {
+            return;
+        }
+        assert_neighbor_wins(
+            row,
+            "chat_max_tokens",
+            |candidate| candidate.chat_max_tokens,
+            |value| matches!(value, super::ChatMaxTokens::MaxCompletion),
+        );
+        let max_completion = super::chat_max_tokens_from_rows(MATRIX, row.non_match)
+            == super::ChatMaxTokens::MaxCompletion;
+        assert_completion(row.non_match, max_completion);
+    }
+
+    fn encode_gemini_thinking_neighbor(row: &MatrixRow) {
+        if row.gemini_thinking.is_none() {
+            return;
+        }
+        assert_neighbor_wins(
+            row,
+            "gemini_thinking",
+            |candidate| candidate.gemini_thinking,
+            |value| matches!(value, super::GeminiThinking::BudgetNotLevel),
+        );
+        let model = row.non_match;
+        let (body, report) = encode_on(
+            Wire::Gemini,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        let config = thinking_config(&body);
+        if super::gemini_budget_only_from_rows(MATRIX, model) {
+            assert!(config.get("thinkingLevel").is_none(), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "model accepts thinkingBudget, not thinkingLevel",
+            );
+        } else {
+            assert_eq!(
+                config.get("thinkingLevel").and_then(Value::as_str),
+                Some("high"),
+                "{model} {body}"
+            );
+            assert!(config.get("thinkingBudget").is_none(), "{model} {body}");
+            assert_no_detail(&report, "model accepts thinkingBudget, not thinkingLevel");
+        }
+    }
+
+    fn encode_xhigh_neighbor(row: &MatrixRow) {
+        if row.gemini_xhigh.is_none() {
+            return;
+        }
+        assert_neighbor_wins(
+            row,
+            "gemini_xhigh",
+            |candidate| candidate.gemini_xhigh,
+            |value| matches!(value, super::GeminiXHigh::Drop),
+        );
+        let model = row.non_match;
+        let (body, report) = encode_on(
+            Wire::Gemini,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        let config = thinking_config(&body);
+        if super::gemini_drops_thinking_level_xhigh(model) {
+            assert!(config.get("thinkingLevel").is_none(), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                super::MODEL_REJECTS_THINKING_LEVEL_XHIGH,
+            );
+        } else {
+            assert_eq!(
+                config.get("thinkingLevel").and_then(Value::as_str),
+                Some("xhigh"),
+                "{model} {body}"
+            );
+            assert_no_detail(&report, super::MODEL_REJECTS_THINKING_LEVEL_XHIGH);
+        }
+        assert!(config.get("thinkingBudget").is_none(), "{model} {body}");
+    }
+
+    fn encode_neighbor(row: &MatrixRow) {
+        encode_messages_neighbor(row);
+        encode_stop_neighbor(row);
+        encode_gpt5_neighbor(row);
+        encode_max_tokens_neighbor(row);
+        encode_gemini_thinking_neighbor(row);
+        encode_xhigh_neighbor(row);
+    }
+
+    #[test]
+    fn policy_rows_require_a_non_match() {
+        for row in MATRIX {
+            assert!(row_sets_policy(row), "{} sets no policy column", row.stem);
+            assert!(!row.non_match.is_empty(), "{} non_match is empty", row.stem);
+            assert!(
+                non_match_shape(row),
+                "{} non_match `{}` has the wrong shape",
+                row.stem,
+                row.non_match
+            );
+            assert!(
+                !super::row_matches(row, row.non_match),
+                "{} matches {}",
+                row.stem,
+                row.non_match
+            );
+            let probes = positive_probes(row);
+            assert!(
+                !probes.iter().any(|probe| probe == row.non_match),
+                "{} non_match is a probe",
+                row.stem
+            );
+            assert!(
+                probes.iter().any(|probe| probe == row.stem),
+                "{} probes omit the stem",
+                row.stem
+            );
+            for probe in &probes {
+                assert!(
+                    super::row_matches(row, probe),
+                    "{} probe {probe} does not match",
+                    row.stem
+                );
+            }
+            if matches!(row.status, RowStatus::Gap { .. }) {
+                continue;
+            }
+            encode_neighbor(row);
+        }
+        let lite = MATRIX
+            .iter()
+            .find(|row| row.stem == "gemini-3.5-flash-lite")
+            .expect("lite row");
+        assert!(
+            !super::row_matches(lite, "gemini-3.5-flash-lite0"),
+            "lite0 must miss the lite row"
+        );
+    }
+
+    fn require_loss_unless_kept(
+        body_kept: bool,
+        report: &LossReport,
+        accept: &[(&str, LossAction, &str)],
+        what: &str,
+    ) {
+        if body_kept {
+            return;
+        }
+        let hit = accept
+            .iter()
+            .any(|(path, action, detail)| has_event(report, path, *action, detail));
+        assert!(
+            hit,
+            "{what}: omitted or rewritten with no accepted loss: {report:?}"
+        );
+    }
+
+    fn encode_request(wire: Wire, ir: &IrRequest) -> (Value, LossReport) {
+        let profile = crate::parse_profile_str(&format!(
+            "schema_version = 1\nid = \"matrix\"\nwire = \"{}\"\n",
+            wire.as_str()
+        ))
+        .expect("profile");
+        let (bytes, report) = crate::encode(wire, ir, &profile).expect("encode");
+        (serde_json::from_slice(&bytes).expect("json"), report)
+    }
+
+    fn has_string_value(value: &Value, needle: &str) -> bool {
+        match value {
+            Value::String(text) => text == needle,
+            Value::Array(items) => items.iter().any(|item| has_string_value(item, needle)),
+            Value::Object(map) => map.values().any(|item| has_string_value(item, needle)),
+            _ => false,
+        }
+    }
+
+    fn has_key(value: &Value, key: &str) -> bool {
+        match value {
+            Value::Object(map) => {
+                map.contains_key(key) || map.values().any(|child| has_key(child, key))
+            }
+            Value::Array(items) => items.iter().any(|child| has_key(child, key)),
+            _ => false,
+        }
+    }
+
+    fn has_thought_signature(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => {
+                map.get("thoughtSignature").and_then(Value::as_str) == Some("sig-abc")
+                    || map.values().any(has_thought_signature)
+            }
+            Value::Array(items) => items.iter().any(has_thought_signature),
+            _ => false,
+        }
+    }
+
+    fn cited_document_request(model: &str) -> IrRequest {
+        IrRequest::new(
+            model,
+            vec![IrItem::User {
+                parts: vec![
+                    IrPart::Text("see".into()),
+                    IrPart::Document {
+                        source: crate::IrDocumentSource::Base64("AAAA".into()),
+                        media_type: "application/pdf".into(),
+                        name: Some("notes".into()),
+                        citations_enabled: Some(true),
+                        context: Some("Q3 notes".into()),
+                    },
+                ],
+            }],
+        )
+    }
+
+    fn named_schema_request(model: &str) -> IrRequest {
+        IrRequest::new(
+            model,
+            vec![IrItem::User {
+                parts: vec![IrPart::Text("hi".into())],
+            }],
+        )
+        .with_sampling(IrSampling::patch(|sampling| {
+            sampling.json_schema = Some(json!({"type": "object"}));
+            sampling.json_schema_name = Some("Answer".into());
+        }))
+    }
+
+    fn signed_call_request(model: &str) -> IrRequest {
+        IrRequest::new(
+            model,
+            vec![
+                IrItem::FunctionCall {
+                    call_id: "call_1".into(),
+                    name: "lookup".into(),
+                    arguments: r#"{"q":"x"}"#.into(),
+                    thought_signature: Some("sig-abc".into()),
+                },
+                IrItem::User {
+                    parts: vec![IrPart::Text("next".into())],
+                },
+            ],
+        )
+    }
+
+    fn ping_tool_request(choice: IrToolChoice) -> IrRequest {
+        IrRequest::new(
+            "amazon.nova-lite-v1:0",
+            vec![IrItem::User {
+                parts: vec![IrPart::Text("hi".into())],
+            }],
+        )
+        .with_tools(vec![crate::IrTool::Function {
+            name: "ping".into(),
+            description: "d".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+            strict: None,
+        }])
+        .with_sampling(IrSampling::patch(|sampling| {
+            sampling.tool_choice = choice;
+        }))
+    }
+
+    fn lose(report: &LossReport, path: &str, action: LossAction, detail: &str, what: &str) {
+        require_loss_unless_kept(false, report, &[(path, action, detail)], what);
+    }
+
+    fn assert_document_sidecars_record_loss() {
+        let (body, _) =
+            encode_request(Wire::Messages, &cited_document_request("claude-sonnet-4-5"));
+        assert_eq!(
+            body.pointer("/messages/0/content/1/citations/enabled")
+                .and_then(Value::as_bool),
+            Some(true),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/1/context")
+                .and_then(Value::as_str),
+            Some("Q3 notes"),
+            "{body}"
+        );
+
+        let (body, _) = encode_request(
+            Wire::Converse,
+            &cited_document_request("amazon.nova-lite-v1:0"),
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/1/document/citations/enabled")
+                .and_then(Value::as_bool),
+            Some(true),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/messages/0/content/1/document/context")
+                .and_then(Value::as_str),
+            Some("Q3 notes"),
+            "{body}"
+        );
+
+        for (wire, model, citations, context) in [
+            (
+                Wire::ChatCompletions,
+                "gpt-4o",
+                "citations has no Chat Completions slot",
+                "context has no Chat Completions slot",
+            ),
+            (
+                Wire::Responses,
+                "gpt-4o",
+                "citations has no Responses slot",
+                "context has no Responses slot",
+            ),
+            (
+                Wire::Gemini,
+                "gemini-3-pro",
+                "citations has no Gemini slot",
+                "context has no Gemini slot",
+            ),
+        ] {
+            let (body, report) = encode_request(wire, &cited_document_request(model));
+            assert!(!has_key(&body, "citations"), "{model} {body}");
+            assert!(!body.to_string().contains("Q3 notes"), "{model} {body}");
+            lose(
+                &report,
+                "part.document.citations",
+                LossAction::Drop,
+                citations,
+                "document citations",
+            );
+            lose(
+                &report,
+                "part.document.context",
+                LossAction::Drop,
+                context,
+                "document context",
+            );
+        }
+    }
+
+    fn assert_json_schema_name_records_loss() {
+        let (body, report) =
+            encode_request(Wire::Messages, &named_schema_request("claude-sonnet-4-5"));
+        assert!(
+            !has_string_value(&body, "Answer"),
+            "messages wrote the schema name: {body}"
+        );
+        lose(
+            &report,
+            "sampling.json_schema_name",
+            LossAction::Drop,
+            "messages output_config.format has no name",
+            "messages schema name",
+        );
+
+        let (body, report) = encode_request(Wire::Gemini, &named_schema_request("gemini-3-pro"));
+        assert!(
+            !has_string_value(&body, "Answer"),
+            "gemini wrote the schema name: {body}"
+        );
+        lose(
+            &report,
+            "sampling.json_schema_name",
+            LossAction::Drop,
+            "gemini responseSchema has no name",
+            "gemini schema name",
+        );
+
+        let (body, _) = encode_request(Wire::ChatCompletions, &named_schema_request("gpt-4o"));
+        assert_eq!(
+            body.pointer("/response_format/json_schema/name")
+                .and_then(Value::as_str),
+            Some("Answer"),
+            "{body}"
+        );
+        let (body, _) = encode_request(Wire::Responses, &named_schema_request("gpt-4o"));
+        assert_eq!(
+            body.pointer("/text/format/name").and_then(Value::as_str),
+            Some("Answer"),
+            "{body}"
+        );
+        let (body, _) = encode_request(
+            Wire::Converse,
+            &named_schema_request("amazon.nova-lite-v1:0"),
+        );
+        assert_eq!(
+            body.pointer("/outputConfig/textFormat/structure/jsonSchema/name")
+                .and_then(Value::as_str),
+            Some("Answer"),
+            "{body}"
+        );
+    }
+
+    fn assert_thought_signature_records_loss() {
+        let (body, _) = encode_request(Wire::Gemini, &signed_call_request("gemini-3-pro"));
+        assert!(has_thought_signature(&body), "{body}");
+
+        for (wire, model, path, detail) in [
+            (
+                Wire::Converse,
+                "amazon.nova-lite-v1:0",
+                "items[0]",
+                "thoughtSignature has no Converse slot",
+            ),
+            (
+                Wire::Messages,
+                "claude-sonnet-4-5",
+                "items[0]",
+                "thoughtSignature has no Messages slot",
+            ),
+            (
+                Wire::ChatCompletions,
+                "gpt-4o",
+                "items[0]",
+                "thoughtSignature has no Chat Completions slot",
+            ),
+            (
+                Wire::Responses,
+                "gpt-4o",
+                "item.function_call",
+                "thoughtSignature has no Responses slot",
+            ),
+        ] {
+            let (body, report) = encode_request(wire, &signed_call_request(model));
+            assert!(!has_thought_signature(&body), "{model} {body}");
+            lose(&report, path, LossAction::Drop, detail, "thought signature");
+        }
+    }
+
+    fn assert_converse_tool_config_records_loss() {
+        let (body, report) = encode_request(Wire::Converse, &ping_tool_request(IrToolChoice::None));
+        assert_eq!(
+            body.pointer("/toolConfig/tools/0/toolSpec/name")
+                .and_then(Value::as_str),
+            Some("ping"),
+            "{body}"
+        );
+        assert!(body.pointer("/toolConfig/toolChoice").is_none(), "{body}");
+        assert!(
+            body.pointer("/toolConfig/toolChoice/auto").is_none(),
+            "{body}"
+        );
+        lose(
+            &report,
+            "sampling.tool_choice",
+            LossAction::Degrade,
+            "no none slot",
+            "converse tool_choice none",
+        );
+
+        let (body, _) = encode_request(
+            Wire::Converse,
+            &ping_tool_request(IrToolChoice::Named("lookup".into())),
+        );
+        assert_eq!(
+            body.pointer("/toolConfig/toolChoice/tool/name")
+                .and_then(Value::as_str),
+            Some("lookup"),
+            "{body}"
+        );
+    }
+
+    fn assert_messages_sampling_and_thinking_record_loss() {
+        let (body, report) = encode_messages(
+            "claude-haiku-4-5",
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.2);
+            }),
+        );
+        assert!(near(&body, "temperature", 0.2), "{body}");
+        assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+
+        let (body, report) = encode_messages(
+            "claude-opus-4-7",
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.2);
+            }),
+        );
+        assert!(body.get("temperature").is_none(), "{body}");
+        lose(
+            &report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+            "temperature reject",
+        );
+
+        let (body, report) = encode_messages(
+            "claude-haiku-4-5",
+            IrSampling::patch(|sampling| {
+                sampling.top_p = Some(0.9);
+            }),
+        );
+        assert!(near(&body, "top_p", 0.9), "{body}");
+        assert_no_detail(&report, super::MODEL_REJECTS_TOP_P);
+
+        let (body, report) = encode_messages(
+            "claude-opus-4-7",
+            IrSampling::patch(|sampling| {
+                sampling.top_p = Some(0.9);
+            }),
+        );
+        assert!(body.get("top_p").is_none(), "{body}");
+        lose(
+            &report,
+            "sampling.top_p",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_P,
+            "top_p reject",
+        );
+
+        let (body, report) = encode_messages(
+            "claude-haiku-4-5",
+            IrSampling::patch(|sampling| {
+                sampling.top_k = Some(5);
+            }),
+        );
+        assert_eq!(body.get("top_k").and_then(Value::as_u64), Some(5), "{body}");
+        assert_no_detail(&report, super::MODEL_REJECTS_TOP_K);
+
+        let (body, report) = encode_messages(
+            "claude-opus-4-7",
+            IrSampling::patch(|sampling| {
+                sampling.top_k = Some(5);
+            }),
+        );
+        assert!(body.get("top_k").is_none(), "{body}");
+        lose(
+            &report,
+            "sampling.top_k",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_K,
+            "top_k reject",
+        );
+
+        let (body, report) = encode_messages(
+            "claude-haiku-4-5",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("xhigh"),
+            "{body}"
+        );
+        assert_no_detail(&report, super::MODEL_REJECTS_EFFORT_XHIGH);
+
+        let (body, report) = encode_messages(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("max"),
+            "{body}"
+        );
+        lose(
+            &report,
+            "sampling.reasoning_effort",
+            LossAction::Degrade,
+            super::MODEL_REJECTS_EFFORT_XHIGH,
+            "effort rewrite",
+        );
+
+        let (body, _) = encode_messages(
+            "claude-haiku-4-5",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.thinking_budget = Some(2048);
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("enabled"),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/thinking/budget_tokens")
+                .and_then(Value::as_u64),
+            Some(2048),
+            "{body}"
+        );
+
+        let (body, report) = encode_messages(
+            "claude-opus-4-7",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.thinking_budget = Some(2048);
+            }),
+        );
+        assert!(body.pointer("/thinking/budget_tokens").is_none(), "{body}");
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{body}"
+        );
+        lose(
+            &report,
+            "sampling.thinking_budget",
+            LossAction::Drop,
+            super::MODEL_REJECTS_ENABLED_THINKING,
+            "budget manual reject",
+        );
+
+        let (body, report) = encode_messages(
+            "claude-opus-4-6",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(true);
+                sampling.thinking_budget = Some(2048);
+            }),
+        );
+        assert!(body.pointer("/thinking/budget_tokens").is_none(), "{body}");
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive"),
+            "{body}"
+        );
+        lose(
+            &report,
+            "sampling.thinking_budget",
+            LossAction::Drop,
+            super::MODEL_SHOULD_USE_ADAPTIVE_THINKING,
+            "budget deprecated",
+        );
+
+        let (body, report) = encode_messages(
+            "claude-haiku-4-5",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(false);
+            }),
+        );
+        assert_eq!(
+            body.get("thinking"),
+            Some(&json!({"type": "disabled"})),
+            "{body}"
+        );
+        assert_no_detail(&report, super::MODEL_REJECTS_DISABLED_THINKING);
+
+        let (body, report) = encode_messages(
+            "claude-fable-5",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(false);
+            }),
+        );
+        assert!(body.get("thinking").is_none(), "{body}");
+        lose(
+            &report,
+            "sampling.include_thoughts",
+            LossAction::Drop,
+            super::MODEL_REJECTS_DISABLED_THINKING,
+            "disabled omit",
+        );
+
+        let (body, report) = encode_messages(
+            "claude-sonnet-5-5",
+            IrSampling::patch(|sampling| {
+                sampling.include_thoughts = Some(false);
+                sampling.thinking_budget = Some(2048);
+            }),
+        );
+        assert_eq!(
+            body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("between_tools"),
+            "{body}"
+        );
+        assert!(body.pointer("/thinking/budget_tokens").is_none(), "{body}");
+        lose(
+            &report,
+            "sampling.thinking_budget",
+            LossAction::Drop,
+            super::BETWEEN_TOOLS_OMITS_BUDGET,
+            "between_tools budget",
+        );
+
+        let (body, report) = encode_messages(
+            "claude-haiku-4-5",
+            IrSampling::patch(|sampling| {
+                sampling.max_tokens = Some(64);
+                sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/tool_choice/type").and_then(Value::as_str),
+            Some("tool"),
+            "{body}"
+        );
+        assert_eq!(
+            body.pointer("/tool_choice/name").and_then(Value::as_str),
+            Some("get_weather"),
+            "{body}"
+        );
+        assert!(
+            report.events.iter().all(|event| {
+                !(event.path == "sampling.tool_choice" && event.action == LossAction::Degrade)
+            }),
+            "{report:?}"
+        );
+
+        let (body, report) = encode_messages(
+            "claude-fable-5",
+            IrSampling::patch(|sampling| {
+                sampling.max_tokens = Some(64);
+                sampling.tool_choice = IrToolChoice::Named("get_weather".into());
+            }),
+        );
+        assert_eq!(
+            body.pointer("/tool_choice/type").and_then(Value::as_str),
+            Some("auto"),
+            "{body}"
+        );
+        assert!(body.pointer("/tool_choice/name").is_none(), "{body}");
+        lose(
+            &report,
+            "sampling.tool_choice",
+            LossAction::Degrade,
+            super::MODEL_FORCES_TOOL_CHOICE_AUTO,
+            "tool force auto",
+        );
+    }
+
+    fn numbers_absent(body: &Value) -> bool {
+        body.get("temperature").is_none() && body.get("top_p").is_none()
+    }
+
+    fn assert_chat_and_responses_sampling_record_loss() {
+        let (body, _) = encode_on(
+            Wire::ChatCompletions,
+            "gpt-4o",
+            IrSampling::patch(|sampling| {
+                sampling.stop = vec!["END".into()];
+            }),
+        );
+        assert_eq!(body.get("stop"), Some(&json!(["END"])), "{body}");
+
+        let (body, report) = encode_on(
+            Wire::ChatCompletions,
+            "o3",
+            IrSampling::patch(|sampling| {
+                sampling.stop = vec!["END".into()];
+            }),
+        );
+        assert!(body.get("stop").is_none(), "{body}");
+        lose(
+            &report,
+            "sampling.stop",
+            LossAction::Drop,
+            "o3 and o4-mini Chat Completions reject stop",
+            "stop drop",
+        );
+
+        assert_penalties_kept("gpt-4o");
+
+        let (body, report) = encode_on(
+            Wire::ChatCompletions,
+            "grok-4.7",
+            IrSampling::patch(|sampling| {
+                sampling.stop = vec!["END".into()];
+                sampling.presence_penalty = Some(0.1);
+                sampling.frequency_penalty = Some(0.2);
+            }),
+        );
+        assert!(body.get("stop").is_none(), "{body}");
+        assert!(body.get("presence_penalty").is_none(), "{body}");
+        assert!(body.get("frequency_penalty").is_none(), "{body}");
+        lose(
+            &report,
+            "sampling.stop",
+            LossAction::Drop,
+            super::MODEL_REJECTS_STOP,
+            "penalties stop",
+        );
+        lose(
+            &report,
+            "sampling.presence_penalty",
+            LossAction::Drop,
+            super::MODEL_REJECTS_PRESENCE_PENALTY,
+            "penalties presence",
+        );
+        lose(
+            &report,
+            "sampling.frequency_penalty",
+            LossAction::Drop,
+            super::MODEL_REJECTS_FREQUENCY_PENALTY,
+            "penalties frequency",
+        );
+
+        let (body, _) = encode_on(
+            Wire::ChatCompletions,
+            "gpt-4o",
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.2);
+                sampling.top_p = Some(0.9);
+            }),
+        );
+        assert!(near(&body, "temperature", 0.2), "{body}");
+        assert!(near(&body, "top_p", 0.9), "{body}");
+
+        let (body, report) = encode_on(
+            Wire::ChatCompletions,
+            "gpt-5",
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.2);
+                sampling.top_p = Some(0.9);
+            }),
+        );
+        assert!(numbers_absent(&body), "{body}");
+        lose(
+            &report,
+            "sampling.temperature",
+            LossAction::Drop,
+            "o-series and gpt-5 Chat Completions reject temperature",
+            "chat temperature",
+        );
+        lose(
+            &report,
+            "sampling.top_p",
+            LossAction::Drop,
+            "o-series and gpt-5 Chat Completions reject top_p",
+            "chat top_p",
+        );
+
+        let (body, report) = encode_on(
+            Wire::Responses,
+            "gpt-4o",
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.2);
+                sampling.top_p = Some(0.9);
+                sampling.reasoning_effort = Some("medium".into());
+            }),
+        );
+        assert!(near(&body, "temperature", 0.2), "{body}");
+        assert!(near(&body, "top_p", 0.9), "{body}");
+        assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+        assert_no_detail(&report, super::MODEL_REJECTS_TOP_P);
+        assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE);
+        assert_no_detail(&report, super::MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE);
+
+        let (body, report) = encode_on(
+            Wire::Responses,
+            "gpt-5",
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.2);
+                sampling.top_p = Some(0.9);
+                sampling.reasoning_effort = Some("none".into());
+            }),
+        );
+        assert!(numbers_absent(&body), "{body}");
+        lose(
+            &report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+            "responses always temperature",
+        );
+        lose(
+            &report,
+            "sampling.top_p",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_P,
+            "responses always top_p",
+        );
+
+        let (body, report) = encode_on(
+            Wire::Responses,
+            "gpt-5.4",
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.2);
+                sampling.top_p = Some(0.9);
+                sampling.reasoning_effort = Some("medium".into());
+            }),
+        );
+        assert!(numbers_absent(&body), "{body}");
+        lose(
+            &report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE_UNLESS_EFFORT_NONE,
+            "responses unless temperature",
+        );
+        lose(
+            &report,
+            "sampling.top_p",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_P_UNLESS_EFFORT_NONE,
+            "responses unless top_p",
+        );
+    }
+
+    fn assert_gemini_thinking_records_loss() {
+        let (body, _) = encode_on(
+            Wire::Gemini,
+            "gemini-3-pro",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        assert_eq!(
+            thinking_config(&body)
+                .get("thinkingLevel")
+                .and_then(Value::as_str),
+            Some("high"),
+            "{body}"
+        );
+
+        let (body, report) = encode_on(
+            Wire::Gemini,
+            "gemini-3-pro",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            thinking_config(&body)
+                .get("thinkingLevel")
+                .and_then(Value::as_str),
+            Some("xhigh"),
+            "{body}"
+        );
+        assert_no_detail(&report, super::MODEL_REJECTS_THINKING_LEVEL_XHIGH);
+
+        let (body, report) = encode_on(
+            Wire::Gemini,
+            "gemini-3.5-flash",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert!(
+            thinking_config(&body).get("thinkingLevel").is_none(),
+            "{body}"
+        );
+        lose(
+            &report,
+            "sampling.reasoning_effort",
+            LossAction::Drop,
+            super::MODEL_REJECTS_THINKING_LEVEL_XHIGH,
+            "xhigh drop",
+        );
+
+        for effort in ["none", "max"] {
+            let (body, report) = encode_on(
+                Wire::Gemini,
+                "gemini-3-pro",
+                IrSampling::patch(|sampling| {
+                    sampling.reasoning_effort = Some(effort.into());
+                }),
+            );
+            let level = thinking_config(&body)
+                .get("thinkingLevel")
+                .and_then(Value::as_str);
+            assert_ne!(level, Some(effort), "{body}");
+            assert!(level.is_none(), "{body}");
+            lose(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "unmapped effort",
+                "none and max",
+            );
+        }
+
+        let (body, report) = encode_on(
+            Wire::Gemini,
+            "gemini-2.5-pro",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        assert!(
+            thinking_config(&body).get("thinkingLevel").is_none(),
+            "{body}"
+        );
+        lose(
+            &report,
+            "sampling.reasoning_effort",
+            LossAction::Drop,
+            "model accepts thinkingBudget, not thinkingLevel",
+            "generation 2 level",
+        );
+
+        let (body, _) = encode_on(
+            Wire::Gemini,
+            "gemini-2.5-pro",
+            IrSampling::patch(|sampling| {
+                sampling.thinking_budget = Some(2048);
+            }),
+        );
+        assert_eq!(
+            thinking_config(&body).get("thinkingBudget"),
+            Some(&json!(2048)),
+            "{body}"
+        );
+
+        let (body, report) = encode_on(
+            Wire::Gemini,
+            "gemini-3-pro",
+            IrSampling::patch(|sampling| {
+                sampling.thinking_budget = Some(2048);
+                sampling.reasoning_effort = Some("high".into());
+            }),
+        );
+        assert!(
+            thinking_config(&body).get("thinkingBudget").is_none(),
+            "{body}"
+        );
+        assert_eq!(
+            thinking_config(&body)
+                .get("thinkingLevel")
+                .and_then(Value::as_str),
+            Some("high"),
+            "{body}"
+        );
+        lose(
+            &report,
+            "sampling.thinking_budget",
+            LossAction::Drop,
+            "thinking_budget and thinking_level are not supported together",
+            "budget and level",
+        );
+
+        let (body, report) = encode_on(
+            Wire::Gemini,
+            "gemini-3-pro",
+            IrSampling::patch(|sampling| {
+                sampling.thinking_budget = Some(2048);
+                sampling.max_reasoning_tokens = Some(4096);
+            }),
+        );
+        assert_eq!(
+            thinking_config(&body).get("thinkingBudget"),
+            Some(&json!(2048)),
+            "{body}"
+        );
+        lose(
+            &report,
+            "sampling.max_reasoning_tokens",
+            LossAction::Drop,
+            "thinking_budget sibling won",
+            "sibling max",
+        );
+    }
+
+    #[test]
+    fn set_field_omission_records_a_loss() {
+        assert_document_sidecars_record_loss();
+        assert_json_schema_name_records_loss();
+        assert_thought_signature_records_loss();
+        assert_converse_tool_config_records_loss();
+        assert_messages_sampling_and_thinking_record_loss();
+        assert_chat_and_responses_sampling_record_loss();
+        assert_gemini_thinking_records_loss();
     }
 }
