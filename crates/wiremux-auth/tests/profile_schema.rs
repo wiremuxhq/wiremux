@@ -284,6 +284,85 @@ base_url = "javascript:alert(1)"
 }
 
 #[test]
+fn api_key_is_an_unknown_key_and_the_secret_stays_out_of_the_error() {
+    let err = parse_via_file(
+        "api-key.toml",
+        r#"
+schema_version = 1
+id = "plain-key"
+wire = "chat-completions"
+base_url = "https://api.openai.com/v1"
+api_key = "sk-live-secret-value"
+"#,
+    )
+    .expect_err("api_key is not a profile field");
+    let text = err.to_string();
+    assert!(
+        text.contains("unknown key `api_key`"),
+        "error must name the key, got {text}"
+    );
+    assert!(
+        text.contains("access_env"),
+        "error must point at access_env, got {text}"
+    );
+    assert!(
+        !text.contains("sk-live-secret-value"),
+        "error must not echo the secret, got {text}"
+    );
+}
+
+#[test]
+fn unknown_oauth_key_is_refused_without_the_value() {
+    let err = parse_via_file(
+        "oauth-typo.toml",
+        r#"
+schema_version = 1
+id = "oauth-typo"
+[oauth]
+token_url = "https://auth.example.invalid/token"
+client_secret = "super-secret"
+"#,
+    )
+    .expect_err("oauth client_secret must refuse");
+    let text = err.to_string();
+    assert!(
+        text.contains("unknown key `client_secret`"),
+        "error must name the key, got {text}"
+    );
+    assert!(
+        !text.contains("super-secret"),
+        "error must not echo the value, got {text}"
+    );
+}
+
+#[test]
+fn header_named_api_key_is_refused() {
+    let err = parse_via_file(
+        "header-api-key.toml",
+        r#"
+schema_version = 1
+id = "header-key"
+[headers]
+api_key = "sk-live-secret-value"
+"#,
+    )
+    .expect_err("header api_key is not Authorization");
+    let text = err.to_string();
+    assert!(
+        text.contains("unknown header `api_key`"),
+        "error must name the header, got {text}"
+    );
+    assert!(
+        text.contains("x-api-key"),
+        "error must name the header to use, got {text}"
+    );
+    assert!(
+        !text.contains("sk-live-secret-value"),
+        "error must not echo the secret, got {text}"
+    );
+}
+
+#[test]
 fn extra_profile_parse_error_names_the_file() {
     let dir = std::env::temp_dir().join(format!(
         "wiremux-auth-pr2-{}-{}",
