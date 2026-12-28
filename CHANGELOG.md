@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.8](https://github.com/wiremuxhq/wiremux/compare/v0.12.7...v0.12.8) (2026-12-28)
+
+
+### Bug Fixes
+
+* omit an empty tool description ([#887](https://github.com/wiremuxhq/wiremux/issues/887)) ([a19f79b](https://github.com/wiremuxhq/wiremux/commit/a19f79bf8456d4907301f144122cdc50d9b94f76))
+* omit Converse temperature when the model rejects it ([#881](https://github.com/wiremuxhq/wiremux/issues/881)) ([0a6773a](https://github.com/wiremuxhq/wiremux/commit/0a6773a3677456af8dc27828158d2efab407c635))
+* refuse a pasted api_key in a profile ([#885](https://github.com/wiremuxhq/wiremux/issues/885)) ([44fa98c](https://github.com/wiremuxhq/wiremux/commit/44fa98c3d107e0608a5f55999823e48fa00be803))
+* say login does not apply when auth_scheme is none ([#886](https://github.com/wiremuxhq/wiremux/issues/886)) ([110db29](https://github.com/wiremuxhq/wiremux/commit/110db295988f92355f862602ef56f31a1d6cb8ea))
+
 ## [0.12.7](https://github.com/wiremuxhq/wiremux/compare/v0.12.6...v0.12.7) (2026-12-28)
 
 
