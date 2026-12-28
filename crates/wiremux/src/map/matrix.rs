@@ -26,6 +26,10 @@ pub(crate) struct MatrixRow {
     pub gemini_thinking: Option<GeminiThinking>,
     /// `None`: this row does not speak. Resolved default is allow `xhigh`.
     pub gemini_xhigh: Option<GeminiXHigh>,
+    /// `None`: this row does not speak. Converse then follows Messages
+    /// sampling. `Reject` drops Converse `temperature` and `topP` even
+    /// when Chat and Messages still send them.
+    pub converse_sampling: Option<MessagesSampling>,
     pub status: RowStatus,
     /// Closed issues this row records. Not looked up on GitHub.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -159,7 +163,9 @@ pub(crate) enum RowStatus {
 pub(crate) enum IdNorm {
     /// `messages_model_stem`: `/` leaf, lower, one `anthropic.`, cut at `@`.
     Messages,
-    /// `openai_model_leaf` plus ASCII lower. No `anthropic.` strip. No `@` cut.
+    /// `openai_model_leaf` plus ASCII lower. One `xai.` marker is stripped,
+    /// including one region label in front of it. No `anthropic.` strip.
+    /// No `@` cut. The caller's model id is what encode writes.
     OpenAiLeaf,
     /// OpenAI leaf, trim, cut at `:`, ASCII lower. Then the generation test.
     GeminiLeaf,
@@ -285,9 +291,9 @@ fn messages_model_stem(model: &str) -> String {
     id
 }
 
-/// One `anthropic.` provider marker, or one region label in front of it.
-fn anthropic_provider_rest(id: &str) -> Option<&str> {
-    let (prefix, rest) = id.split_once("anthropic.")?;
+/// One provider marker, or one region label in front of it.
+fn provider_rest<'a>(id: &'a str, marker: &str) -> Option<&'a str> {
+    let (prefix, rest) = id.split_once(marker)?;
     if prefix.is_empty() {
         return Some(rest);
     }
@@ -298,10 +304,23 @@ fn anthropic_provider_rest(id: &str) -> Option<&str> {
     Some(rest)
 }
 
+fn anthropic_provider_rest(id: &str) -> Option<&str> {
+    provider_rest(id, "anthropic.")
+}
+
+/// One `xai.` provider marker, or one region label in front of it.
+/// `us.xai.grok-4.6` and `global.xai.grok-4.6` are the Bedrock ids.
+fn xai_provider_rest(id: &str) -> Option<&str> {
+    provider_rest(id, "xai.")
+}
+
 fn normalize(norm: IdNorm, model: &str) -> String {
     match norm {
         IdNorm::Messages => messages_model_stem(model),
-        IdNorm::OpenAiLeaf => super::openai_model_leaf(model).to_ascii_lowercase(),
+        IdNorm::OpenAiLeaf => {
+            let leaf = super::openai_model_leaf(model).trim().to_ascii_lowercase();
+            xai_provider_rest(&leaf).map(str::to_string).unwrap_or(leaf)
+        }
         IdNorm::GeminiLeaf => {
             let leaf = super::openai_model_leaf(model).trim();
             let cut = leaf.split(':').next().unwrap_or(leaf);
@@ -486,6 +505,15 @@ pub(crate) fn gemini_drops_thinking_level_xhigh(model: &str) -> bool {
         == GeminiXHigh::Drop
 }
 
+/// Converse `inferenceConfig.temperature` and `inferenceConfig.topP`.
+///
+/// A set [`MatrixRow::converse_sampling`] wins. `None` follows Messages
+/// sampling, so a Messages reject id drops both fields on Converse too.
+pub(crate) fn converse_sampling_policy(model: &str) -> MessagesSampling {
+    resolve(MATRIX, model, |row| row.converse_sampling)
+        .unwrap_or_else(|| messages_policy(model).sampling)
+}
+
 #[allow(clippy::too_many_arguments)]
 const fn messages_row(
     stem: &'static str,
@@ -516,6 +544,7 @@ const fn messages_row(
         chat_max_tokens: None,
         gemini_thinking: None,
         gemini_xhigh: None,
+        converse_sampling: None,
         status: RowStatus::Contract,
         tracks: &[],
         extra_probes: &[],
@@ -540,6 +569,11 @@ const fn with_sampling(mut row: MatrixRow, sampling: MessagesSampling) -> Matrix
 
 const fn with_effort(mut row: MatrixRow, effort: MessagesEffort) -> MatrixRow {
     row.messages.effort = Some(effort);
+    row
+}
+
+const fn with_converse_sampling(mut row: MatrixRow, sampling: MessagesSampling) -> MatrixRow {
+    row.converse_sampling = Some(sampling);
     row
 }
 
@@ -571,6 +605,7 @@ const fn openai_row(
         chat_max_tokens,
         gemini_thinking: None,
         gemini_xhigh: None,
+        converse_sampling: None,
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
@@ -598,6 +633,7 @@ const fn gemini_budget_row(tracks: &'static [u32], non_match: &'static str) -> M
         chat_max_tokens: None,
         gemini_thinking: Some(GeminiThinking::BudgetNotLevel),
         gemini_xhigh: None,
+        converse_sampling: None,
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
@@ -629,6 +665,7 @@ const fn gemini_xhigh_row(
         chat_max_tokens: None,
         gemini_thinking: None,
         gemini_xhigh: Some(GeminiXHigh::Drop),
+        converse_sampling: None,
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
@@ -1050,14 +1087,20 @@ const MATRIX: &[MatrixRow] = &[
         &[875],
         "grok-4.70",
     ),
-    openai_row(
-        "grok-4.6",
-        MatchKind::HyphenFamily,
-        Some(ChatStop::DropWithPenalties),
-        None,
-        None,
-        &[875],
-        "grok-4.60",
+    probed(
+        with_converse_sampling(
+            openai_row(
+                "grok-4.6",
+                MatchKind::HyphenFamily,
+                Some(ChatStop::DropWithPenalties),
+                None,
+                None,
+                &[875, 880],
+                "grok-4.60",
+            ),
+            MessagesSampling::Reject,
+        ),
+        &["us.xai.grok-4.6", "global.xai.grok-4.6", "xai.grok-4.6"],
     ),
     openai_row(
         "grok-4.5",
@@ -1219,10 +1262,10 @@ fn label_or<'a, T>(value: Option<T>, label: fn(T) -> &'a str) -> &'a str {
 #[cfg(test)]
 fn render_model_matrix_markdown() -> String {
     let mut lines = vec![
-        "A blank Messages sampling cell means keep. A blank Messages effort cell means write the trimmed effort unchanged. A blank Gemini xhigh cell means allow.".to_string(),
+        "A blank Messages sampling cell means keep. A blank Messages effort cell means write the trimmed effort unchanged. A blank Gemini xhigh cell means allow. A blank Converse sampling cell follows Messages sampling.".to_string(),
         String::new(),
-        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | GPT-5 sampling | Gemini thinking | Gemini xhigh | Chat max tokens | Status | Tracks | Non-match |".to_string(),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
+        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | GPT-5 sampling | Gemini thinking | Gemini xhigh | Chat max tokens | Status | Tracks | Converse sampling | Non-match |".to_string(),
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
     ];
     for row in MATRIX {
         let tracks = row
@@ -1232,7 +1275,7 @@ fn render_model_matrix_markdown() -> String {
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | `{}` |",
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | `{}` |",
             row.stem,
             norm_label(row.norm),
             match_label(row.kind),
@@ -1248,6 +1291,7 @@ fn render_model_matrix_markdown() -> String {
             label_or(row.chat_max_tokens, max_label),
             status_label(row.status),
             tracks,
+            label_or(row.converse_sampling, messages_sampling_label),
             row.non_match,
         ));
     }
@@ -1960,6 +2004,7 @@ mod tests {
             chat_max_tokens: None,
             gemini_thinking: None,
             gemini_xhigh: None,
+            converse_sampling: None,
             status: RowStatus::Gap { issue: 900 },
             tracks: &[],
             extra_probes: &[],
@@ -1987,7 +2032,7 @@ mod tests {
 
     #[test]
     fn shipped_rows_track_856_857_858() {
-        for issue in [856, 857, 858, 865, 866, 867, 872, 873, 874, 875] {
+        for issue in [856, 857, 858, 865, 866, 867, 872, 873, 874, 875, 880] {
             assert!(
                 MATRIX.iter().any(|row| row.tracks.contains(&issue)),
                 "{issue}"
@@ -2011,6 +2056,7 @@ mod tests {
             if row.norm == IdNorm::Messages {
                 assert!(messages_set.iter().all(|set| *set), "{}", row.stem);
                 assert!(!other, "{}", row.stem);
+                assert!(row.converse_sampling.is_none(), "{}", row.stem);
             } else {
                 assert!(messages_set.iter().all(|set| !*set), "{}", row.stem);
                 assert!(row.messages.sampling.is_none(), "{}", row.stem);
@@ -3070,7 +3116,7 @@ mod tests {
             markdown_cell(notes, "`reasoning_effort`", 3),
             super::consume_gemini_reasoning_effort_cell()
         );
-        let paragraph = "Changing Messages `thinking` from `type` `enabled` with `budget_tokens` to `type` `adaptive`, omitting `thinking` when `include_thoughts` is false, or replacing `thinking.type` `disabled` with no `thinking` key or with `type` `between_tools`, changes the request body. Dropping `temperature`, `top_p`, or `top_k`, writing `max` instead of `xhigh`, or sending `tool_choice` `auto` instead of `any` or `tool` on Opus 5.6 and Sonnet 5.6, changes the body too. Sonnet 5.5 and the Fable and Mythos rows already sent that `auto`. Their tool body is not a new miss. The first request after that change misses the prompt cache. That miss is accepted.";
+        let paragraph = "Changing Messages `thinking` from `type` `enabled` with `budget_tokens` to `type` `adaptive`, omitting `thinking` when `include_thoughts` is false, or replacing `thinking.type` `disabled` with no `thinking` key or with `type` `between_tools`, changes the request body. Dropping `temperature`, `top_p`, or `top_k`, writing `max` instead of `xhigh`, or sending `tool_choice` `auto` instead of `any` or `tool` on Opus 5.6 and Sonnet 5.6, changes the body too. Sonnet 5.5 and the Fable and Mythos rows already sent that `auto`. Their tool body is not a new miss. Converse omits `inferenceConfig.temperature` and `inferenceConfig.topP` for those sampling-reject ids, and for `grok-4.6`, including a Bedrock `xai.` prefix. The first request after that change misses the prompt cache. That miss is accepted.";
         assert!(notes.contains(paragraph));
         assert!(notes.contains("model-matrix.md"));
         let proxy = include_str!("../../../../examples/proxy.md");
@@ -3087,6 +3133,8 @@ mod tests {
         assert!(ir.contains(MODEL_REJECTS_ENABLED_THINKING));
         assert!(ir.contains(MODEL_SHOULD_USE_ADAPTIVE_THINKING));
         assert!(ir.contains("model rejects temperature"));
+        assert!(ir.contains("inferenceConfig.temperature"));
+        assert!(ir.contains("inferenceConfig.topP"));
         assert!(ir.contains("model rejects effort xhigh"));
         assert!(ir.contains("between_tools"));
         assert!(ir.contains("Opus 5.6"));
@@ -5074,6 +5122,7 @@ mod tests {
             || row.chat_max_tokens.is_some()
             || row.gemini_thinking.is_some()
             || row.gemini_xhigh.is_some()
+            || row.converse_sampling.is_some()
     }
 
     fn stem_without_last_hyphen(stem: &str) -> Option<String> {
@@ -5626,6 +5675,232 @@ mod tests {
             !super::row_matches(lite, "gemini-3.5-flash-lite0"),
             "lite0 must miss the lite row"
         );
+    }
+
+    fn cross_wire_sampling() -> IrSampling {
+        IrSampling::patch(|sampling| {
+            sampling.temperature = Some(0.0);
+            sampling.top_p = Some(0.9);
+            sampling.max_tokens = Some(256);
+        })
+    }
+
+    fn near_at(body: &Value, pointer: &str, expect: f64) -> bool {
+        body.pointer(pointer)
+            .and_then(Value::as_f64)
+            .is_some_and(|value| (value - expect).abs() < 1e-4)
+    }
+
+    fn assert_messages_drops_rejected_sampling(model: &str) {
+        let (body, report) = encode_on(Wire::Messages, model, cross_wire_sampling());
+        assert!(body.get("temperature").is_none(), "{model} {body}");
+        assert!(body.get("top_p").is_none(), "{model} {body}");
+        assert_eq!(body.get("max_tokens"), Some(&json!(256)), "{model} {body}");
+        assert_event(
+            &report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+        );
+        assert_event(
+            &report,
+            "sampling.top_p",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_P,
+        );
+        assert_no_detail(&report, "thinking omits temperature");
+        assert_no_detail(&report, "thinking omits top_p");
+    }
+
+    fn assert_converse_drops_rejected_sampling(model: &str) {
+        let (body, report) = encode_on(Wire::Converse, model, cross_wire_sampling());
+        assert!(
+            body.pointer("/inferenceConfig/temperature").is_none(),
+            "{model} {body}"
+        );
+        assert!(
+            body.pointer("/inferenceConfig/topP").is_none(),
+            "{model} {body}"
+        );
+        assert_eq!(
+            body.pointer("/inferenceConfig/maxTokens"),
+            Some(&json!(256)),
+            "{model} {body}"
+        );
+        assert_event(
+            &report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+        );
+        assert_event(
+            &report,
+            "sampling.top_p",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_P,
+        );
+        assert_no_detail(&report, "thinking omits temperature");
+    }
+
+    fn assert_converse_drops_sampling_without_config(model: &str) {
+        let (body, report) = encode_on(
+            Wire::Converse,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.temperature = Some(0.0);
+                sampling.top_p = Some(0.9);
+            }),
+        );
+        assert!(body.get("inferenceConfig").is_none(), "{model} {body}");
+        assert_event(
+            &report,
+            "sampling.temperature",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TEMPERATURE,
+        );
+        assert_event(
+            &report,
+            "sampling.top_p",
+            LossAction::Drop,
+            super::MODEL_REJECTS_TOP_P,
+        );
+    }
+
+    fn assert_messages_keeps_temperature(model: &str) {
+        let (body, report) = encode_on(Wire::Messages, model, cross_wire_sampling());
+        assert!(near(&body, "temperature", 0.0), "{model} {body}");
+        assert_eq!(body.get("max_tokens"), Some(&json!(256)), "{model} {body}");
+        assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+        assert_no_detail(&report, "thinking omits temperature");
+    }
+
+    fn assert_converse_keeps_temperature(model: &str) {
+        let (body, report) = encode_on(Wire::Converse, model, cross_wire_sampling());
+        assert!(
+            near_at(&body, "/inferenceConfig/temperature", 0.0),
+            "{model} {body}"
+        );
+        assert!(
+            near_at(&body, "/inferenceConfig/topP", 0.9),
+            "{model} {body}"
+        );
+        assert_eq!(
+            body.pointer("/inferenceConfig/maxTokens"),
+            Some(&json!(256)),
+            "{model} {body}"
+        );
+        assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+        assert_no_detail(&report, super::MODEL_REJECTS_TOP_P);
+    }
+
+    fn assert_chat_keeps_temperature(model: &str) {
+        let (body, report) = encode_on(Wire::ChatCompletions, model, cross_wire_sampling());
+        assert!(near(&body, "temperature", 0.0), "{model} {body}");
+        assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+    }
+
+    fn sampling_reject_ids(row: &MatrixRow) -> Vec<String> {
+        let mut ids = positive_probes(row);
+        if row.norm == IdNorm::Messages {
+            for region in ["us", "eu"] {
+                let bare = format!("{region}.anthropic.{}", row.stem);
+                let dated = format!("{bare}-v1:0");
+                if super::row_matches(row, &bare) {
+                    ids.push(bare);
+                }
+                if super::row_matches(row, &dated) {
+                    ids.push(dated);
+                }
+            }
+        }
+        ids.retain(|id| super::row_matches(row, id));
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    #[test]
+    fn converse_omits_temperature_for_messages_reject_ids() {
+        let mut saw_messages = false;
+        let mut saw_converse = false;
+        for row in MATRIX {
+            if matches!(row.status, RowStatus::Gap { .. }) {
+                continue;
+            }
+            let messages_reject = row.messages.sampling == Some(MessagesSampling::Reject);
+            let converse_reject = row.converse_sampling == Some(MessagesSampling::Reject);
+            if !messages_reject && !converse_reject {
+                continue;
+            }
+            let ids = sampling_reject_ids(row);
+            assert!(!ids.is_empty(), "{}", row.stem);
+            for model in &ids {
+                if messages_reject {
+                    saw_messages = true;
+                    assert_messages_drops_rejected_sampling(model);
+                    assert_converse_drops_rejected_sampling(model);
+                }
+                if converse_reject {
+                    saw_converse = true;
+                    assert_eq!(
+                        super::messages_policy(model).sampling,
+                        MessagesSampling::Keep,
+                        "{model}"
+                    );
+                    assert_eq!(
+                        super::converse_sampling_policy(model),
+                        MessagesSampling::Reject,
+                        "{model}"
+                    );
+                    assert_converse_drops_rejected_sampling(model);
+                    assert_messages_keeps_temperature(model);
+                    assert_chat_keeps_temperature(model);
+                }
+            }
+            if messages_reject || converse_reject {
+                assert_converse_drops_sampling_without_config(row.stem);
+            }
+        }
+        assert!(saw_messages, "no Messages sampling reject row");
+        assert!(saw_converse, "no Converse sampling reject row");
+        for model in [
+            "claude-opus-5-5",
+            "claude-fable-5",
+            "claude-mythos-5",
+            "claude-haiku-5",
+        ] {
+            assert_eq!(
+                super::converse_sampling_policy(model),
+                MessagesSampling::Keep,
+                "{model}"
+            );
+            assert_messages_keeps_temperature(model);
+            assert_converse_keeps_temperature(model);
+        }
+        for model in [
+            "grok-4.7",
+            "grok-4.6",
+            "grok-4.5",
+            "grok-4.3",
+            "grok-4.20-multi-agent",
+        ] {
+            assert_chat_keeps_temperature(model);
+        }
+        for model in [
+            "grok-4",
+            "grok-4.2",
+            "grok-4.70",
+            "grok-4.60",
+            "us.xai.grok-4.60",
+            "a.b.xai.grok-4.6",
+        ] {
+            assert_eq!(
+                super::converse_sampling_policy(model),
+                MessagesSampling::Keep,
+                "{model}"
+            );
+            assert_converse_keeps_temperature(model);
+        }
     }
 
     fn require_loss_unless_kept(

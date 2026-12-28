@@ -335,7 +335,16 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.test-os.outputs.os) }}
-    runs-on: ${{ matrix.os }}
+    # Same-repo pull requests use wiremux-mac-1. Fork pulls, the merge
+    # queue, and workflow_dispatch stay on GitHub-hosted macos-latest.
+    runs-on: >-
+      ${{
+        matrix.os == 'macos-latest'
+        && github.event_name == 'pull_request'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && fromJSON('["self-hosted","macOS","ARM64","wiremux-mac"]')
+        || matrix.os
+      }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -345,6 +354,7 @@ jobs:
       CARGO_TARGET_DIR: target/ci-test
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2
+        if: runner.environment == 'github-hosted'
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
