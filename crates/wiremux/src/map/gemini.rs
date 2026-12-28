@@ -1256,11 +1256,14 @@ fn encode_prepared_tools(prepared: &[PreparedTool], report: &mut LossReport) -> 
                         "strict additionalProperties has no Gemini slot",
                     );
                 }
-                decls.push(json!({
+                let mut decl = json!({
                     "name": name,
-                    "description": description,
                     "parameters": parameters,
-                }));
+                });
+                if !description.is_empty() {
+                    decl["description"] = json!(description);
+                }
+                decls.push(decl);
             }
             PreparedTool::Raw(raw) if is_gemini_hosted_raw(raw) => hosted.push(raw.clone()),
             PreparedTool::Raw(_) => {
