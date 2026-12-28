@@ -19,6 +19,52 @@ Converse into one in-process request (`IrRequest`), then writes
 another dialect. The same TOML profiles refresh vendor tokens. Your
 application still runs the tool loop.
 
+## Try this
+
+Install the command:
+
+```bash
+cargo install wiremux --locked
+```
+
+Map one Chat Completions body to Messages. The new body is stdout.
+Each change is one stderr line.
+
+```bash
+wiremux map --from chat --to messages <<'EOF'
+{"model":"gpt-4o","messages":[{"role":"user","content":"ping"}]}
+EOF
+```
+
+stdout:
+
+```json
+{"max_tokens":4096,"messages":[{"content":[{"text":"ping","type":"text"}],"role":"user"}],"model":"gpt-4o"}
+```
+
+stderr:
+
+```text
+degrade sampling.max_tokens: messages requires max_tokens
+```
+
+Messages requires a token budget. The map writes 4096. That changes
+the request, so the line says degrade.
+
+A client that already speaks Chat Completions can use another vendor
+through the loopback proxy. The shipped `ollama` profile expects
+Ollama to be serving already.
+
+```bash
+wiremux proxy --listen 127.0.0.1:8787 --from chat-completions --profile ollama
+```
+
+```bash
+export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+```
+
+More proxy cases are in [`examples/proxy.md`](examples/proxy.md).
+
 ## Crates
 
 | Crate | Job |
