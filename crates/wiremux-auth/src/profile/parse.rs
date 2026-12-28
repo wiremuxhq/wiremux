@@ -46,6 +46,12 @@ fn parse_layer_text(text: &str, path: Option<&Path>) -> Result<RawProfile, Profi
     let value = parse_to_value(text, path)?;
     refuse::scan(&value)?;
     refuse_nested_struct_tables(&value)?;
+    refuse_credential_keys(&value).map_err(|err| match (path, err) {
+        (Some(path), ProfileError::Parse(text)) => {
+            ProfileError::Parse(format!("{}: {text}", path.display()))
+        }
+        (_, err) => err,
+    })?;
     let value = envsubst::walk(value);
     refuse::scan(&value)?;
     refuse_nested_struct_tables(&value)?;
@@ -108,6 +114,83 @@ fn parse_error(path: Option<&Path>, err: impl std::fmt::Display) -> ProfileError
         Some(path) => ProfileError::Parse(format!("{}: {err}", path.display())),
         None => ProfileError::Parse(err.to_string()),
     }
+}
+
+/// Other unknown keys stay, so a newer profile still loads.
+/// A key that looks like a pasted secret does not: validate would
+/// succeed and `auth status` would report no credentials.
+/// Token request bodies stay free-form. Header names that look like
+/// a secret slot are refused. `Authorization` is not one of those names.
+fn refuse_credential_keys(value: &Value) -> Result<(), ProfileError> {
+    let Some(obj) = value.as_object() else {
+        return Ok(());
+    };
+    for (key, child) in obj {
+        if is_credential_key(key) {
+            return Err(ProfileError::Parse(credential_key_message(key)));
+        }
+        if is_header_map(key) {
+            refuse_credential_header_names(child)?;
+            continue;
+        }
+        if is_freeform_body(key) {
+            continue;
+        }
+        if child.is_object() {
+            refuse_credential_keys(child)?;
+        }
+    }
+    Ok(())
+}
+
+fn refuse_credential_header_names(value: &Value) -> Result<(), ProfileError> {
+    let Some(obj) = value.as_object() else {
+        return Ok(());
+    };
+    for key in obj.keys() {
+        if is_credential_key(key) {
+            return Err(ProfileError::Parse(format!(
+                "unknown header `{key}` (use `Authorization` or `x-api-key`)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn credential_key_message(key: &str) -> String {
+    format!(
+        "unknown key `{key}` (credentials are `access_env`, `[headers]`, or `[oauth]`, not `{key}`)"
+    )
+}
+
+fn is_header_map(key: &str) -> bool {
+    matches!(key, "headers" | "token_headers" | "tokenHeaders")
+}
+
+fn is_freeform_body(key: &str) -> bool {
+    matches!(
+        key,
+        "refresh_body"
+            | "refreshBody"
+            | "authorize_params"
+            | "authorizeParams"
+            | "extra_body"
+            | "extraBody"
+    )
+}
+
+fn is_credential_key(key: &str) -> bool {
+    matches!(
+        key,
+        "api_key"
+            | "apiKey"
+            | "apikey"
+            | "token"
+            | "access_token"
+            | "accessToken"
+            | "client_secret"
+            | "clientSecret"
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -507,6 +590,18 @@ mod tests {
     fn unknown_keys_ignored() {
         let p = parse_profile_str("schema_version = 1\nid = \"x\"\nfuture_field = 1\n").unwrap();
         assert_eq!(p.id, "x");
+    }
+
+    #[test]
+    fn credential_shaped_key_is_refused_without_the_value() {
+        let err = parse_profile_str(
+            "schema_version = 1\nid = \"x\"\napi_key = \"sk-live-secret-value\"\n",
+        )
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("unknown key `api_key`"), "{text}");
+        assert!(text.contains("access_env"), "{text}");
+        assert!(!text.contains("sk-live-secret-value"), "{text}");
     }
 
     #[test]
