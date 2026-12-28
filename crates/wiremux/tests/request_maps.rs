@@ -20396,3 +20396,33 @@ fn responses_tool_image_survives_breakpoint_around_thinking() {
         "a later breakpoint that adds no parts must not drop the image, got {body}"
     );
 }
+
+#[test]
+fn tool_without_description_does_not_gain_an_empty_one() {
+    let raw = br#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]}"#;
+    let (ir, _) = decode(Wire::ChatCompletions, raw).expect("decode");
+    let cases = [
+        (Wire::ChatCompletions, chat_profile()),
+        (Wire::Messages, messages_profile()),
+        (
+            Wire::Responses,
+            profile(
+                r#"
+schema_version = 1
+id = "responses"
+wire = "responses"
+"#,
+            ),
+        ),
+        (Wire::Gemini, gemini_profile()),
+        (Wire::Converse, converse_profile()),
+    ];
+    for (wire, profile) in cases {
+        let (bytes, _) = encode(wire, &ir, &profile).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            body.get("description").is_none() && !body.to_string().contains("\"description\""),
+            "{wire:?} must not invent an empty tool description, got {body}"
+        );
+    }
+}

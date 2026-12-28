@@ -1261,13 +1261,16 @@ fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Va
             if *strict == Some(true) {
                 super::messages::strict_object_schema(&mut parameters);
             }
+            let mut function = json!({
+                "name": name,
+                "parameters": parameters,
+            });
+            if !description.is_empty() {
+                function["description"] = json!(description);
+            }
             let mut tool = json!({
                 "type": "function",
-                "function": {
-                    "name": name,
-                    "description": description,
-                    "parameters": parameters,
-                }
+                "function": function,
             });
             if let Some(strict) = strict {
                 tool["function"]["strict"] = json!(strict);

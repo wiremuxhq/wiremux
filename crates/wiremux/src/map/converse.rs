@@ -1562,9 +1562,11 @@ fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Op
             }
             let mut tool_spec = json!({
                 "name": name,
-                "description": description,
                 "inputSchema": { "json": schema }
             });
+            if !description.is_empty() {
+                tool_spec["description"] = json!(description);
+            }
             if let Some(strict) = *strict {
                 tool_spec["strict"] = json!(strict);
             }

@@ -1482,9 +1482,11 @@ fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Va
             let mut tool = json!({
                 "type": "function",
                 "name": name,
-                "description": description,
                 "parameters": parameters,
             });
+            if !description.is_empty() {
+                tool["description"] = json!(description);
+            }
             if let Some(strict) = strict {
                 tool["strict"] = json!(strict);
             }

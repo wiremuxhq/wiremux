@@ -1934,11 +1934,14 @@ fn encode_tool(tool: &PreparedTool, index: usize, report: &mut LossReport) -> Va
             if *strict == Some(true) {
                 strict_object_schema(&mut schema);
             }
-            json!({
+            let mut tool = json!({
                 "name": name,
-                "description": description,
                 "input_schema": schema,
-            })
+            });
+            if !description.is_empty() {
+                tool["description"] = json!(description);
+            }
+            tool
         }
         PreparedTool::Raw(raw) => {
             let mut raw = raw.clone();
