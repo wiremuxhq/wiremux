@@ -457,9 +457,12 @@ A Vertex path keeps `publishers/.../models`, so
 `/v1/projects/p/locations/us-central1/publishers/google/models/{model}:generateContent`
 becomes `{base}/v1/projects/p/locations/us-central1/publishers/google/models`,
 not `{base}/v1/models`.
-It reads `context_length` then `context_window`
-(Grok Build `/v1/models` sends the second key). That second key
-is not in crates.io `0.5.0`. `list_models` retries HTTP 401 once
+On a `data[]` row it reads `max_model_len`, `context_length`,
+`n_ctx_train`, `max_context_length`, `max_input_tokens`,
+`context_window`, then `inputTokenLimit`. The first positive `u32`
+wins. Zero, negative, and values above `u32` fall through. A numeric
+string and a positive fraction truncated toward zero count. Grok Build
+`/v1/models` sends `context_window`. `context_window` is not in crates.io `0.5.0`. `list_models` retries HTTP 401 once
 when the provider can refresh, same as `send`. A static token still
 returns an auth error. The GET is SigV4-signed when the profile sets
 `aws_service` and no bearer token is applied. A profile that cannot

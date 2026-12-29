@@ -291,8 +291,12 @@ fn redact_bearer(s: &str) -> String {
 pub struct ListedModel {
     /// Vendor model id. Gemini `name` drops a leading `models/` prefix.
     pub id: String,
-    /// `context_length`, Anthropic `max_input_tokens`, Grok Build
-    /// `context_window`, or Gemini `inputTokenLimit`.
+    /// On a `data[]` row the order is `max_model_len`, `context_length`,
+    /// `n_ctx_train`, `max_context_length`, `max_input_tokens`,
+    /// `context_window`, `inputTokenLimit`. The first positive `u32`
+    /// wins. Zero, negative, and values above `u32` fall through. A
+    /// numeric string and a positive fraction truncated toward zero
+    /// count. Gemini `models[]` still reads `inputTokenLimit`.
     pub context_tokens: Option<u32>,
     /// True when `architecture.input_modalities` includes `image` or `vision`.
     pub vision: Option<bool>,
@@ -1591,6 +1595,52 @@ fn parse_listed_models(bytes: &[u8]) -> Result<Vec<ListedModel>, ClientError> {
     })
 }
 
+/// Vendor keys on an OpenAI-compat `data[]` row, first positive `u32` wins.
+const OPENAI_LIST_CONTEXT_KEYS: &[&str] = &[
+    "max_model_len",
+    "context_length",
+    "n_ctx_train",
+    "max_context_length",
+    "max_input_tokens",
+    "context_window",
+    "inputTokenLimit",
+];
+
+fn positive_u32_from_json(value: &Value) -> Option<u32> {
+    match value {
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                return u32::try_from(u).ok().filter(|n| *n > 0);
+            }
+            if let Some(i) = n.as_i64() {
+                return u32::try_from(i).ok().filter(|n| *n > 0);
+            }
+            finite_positive_u32(n.as_f64()?)
+        }
+        Value::String(s) => {
+            let s = s.trim();
+            if let Ok(u) = s.parse::<u64>() {
+                return u32::try_from(u).ok().filter(|n| *n > 0);
+            }
+            s.parse::<f64>().ok().and_then(finite_positive_u32)
+        }
+        _ => None,
+    }
+}
+
+fn finite_positive_u32(f: f64) -> Option<u32> {
+    if !f.is_finite() || f < 1.0 || f > f64::from(u32::MAX) {
+        return None;
+    }
+    let n = f.trunc() as u32;
+    (n > 0).then_some(n)
+}
+
+fn listed_context_tokens(item: &Value, keys: &[&str]) -> Option<u32> {
+    keys.iter()
+        .find_map(|key| item.get(*key).and_then(positive_u32_from_json))
+}
+
 fn parse_openai_listed_models(data: &[Value]) -> Vec<ListedModel> {
     let mut out = Vec::new();
     for item in data {
@@ -1601,12 +1651,7 @@ fn parse_openai_listed_models(data: &[Value]) -> Vec<ListedModel> {
         else {
             continue;
         };
-        let context_tokens = item
-            .get("context_length")
-            .or_else(|| item.get("max_input_tokens"))
-            .or_else(|| item.get("context_window"))
-            .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok());
+        let context_tokens = listed_context_tokens(item, OPENAI_LIST_CONTEXT_KEYS);
         let vision = item
             .pointer("/architecture/input_modalities")
             .and_then(Value::as_array)
@@ -2570,6 +2615,82 @@ wire = "messages"
                 );
             }
             other => panic!("expected Vendor, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn openai_list_reads_vllm_and_llamacpp_context() {
+        fn context(row: &str) -> Option<u32> {
+            let body = format!(r#"{{"data":[{row}]}}"#);
+            let models = super::parse_listed_models(body.as_bytes()).expect("parse");
+            assert_eq!(models.len(), 1, "{row}");
+            models[0].context_tokens
+        }
+        assert_eq!(
+            context(r#"{"id":"Qwen/Qwen3-0.6B","max_model_len":8192}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"llama","n_ctx_train":131072}"#),
+            Some(131072)
+        );
+        assert_eq!(
+            context(r#"{"id":"m","max_context_length":32768}"#),
+            Some(32768)
+        );
+        assert_eq!(
+            context(r#"{"id":"z","max_model_len":0,"context_length":8192}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"z2","context_length":0,"max_input_tokens":8192}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"neg","context_length":-1,"max_input_tokens":8192}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"huge2","context_length":5000000000,"max_input_tokens":8192}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"both","max_model_len":8192,"context_length":32768}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"str","max_model_len":"8192"}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"str0","max_model_len":"0","n_ctx_train":"131072"}"#),
+            Some(131072)
+        );
+        assert_eq!(
+            context(r#"{"id":"frac","max_model_len":8192.9}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"huge","max_model_len":5000000000,"context_length":8192}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"gem","inputTokenLimit":1048576}"#),
+            Some(1048576)
+        );
+        assert_eq!(context(r#"{"id":"nctx","n_ctx":4096}"#), None);
+        assert_eq!(context(r#"{"id":"len","context_length":4096}"#), Some(4096));
+        assert_eq!(
+            context(r#"{"id":"win","context_window":128000}"#),
+            Some(128000)
+        );
+        assert_eq!(
+            context(r#"{"id":"in","max_input_tokens":200000}"#),
+            Some(200000)
+        );
+        for key in super::OPENAI_LIST_CONTEXT_KEYS {
+            let row = format!(r#"{{"id":"k","{key}":4096}}"#);
+            assert_eq!(context(&row), Some(4096), "solo {key}");
         }
     }
 

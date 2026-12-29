@@ -162,8 +162,12 @@ fn consume_notes_do_not_claim_consume_is_unstarted() {
             && notes.contains("from_profile")
             && notes.contains("send")
             && notes.contains("stream")
-            && notes.contains("list_models"),
-        "consume notes must name WireClient and from_profile / send / stream / list_models"
+            && notes.contains("list_models")
+            && notes.contains("`max_model_len`")
+            && notes.contains("`n_ctx_train`")
+            && notes.contains("`max_context_length`")
+            && notes.contains("`inputTokenLimit`"),
+        "consume notes must name WireClient, list_models, and the data[] context key order"
     );
     assert!(
         notes.contains("token_for_profile_cached")
