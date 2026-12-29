@@ -32,6 +32,8 @@ pub(crate) struct MatrixRow {
     pub converse_sampling: Option<MessagesSampling>,
     /// `None`: this row does not speak. Resolved default is send `none`.
     pub reasoning_effort_none: Option<ReasoningEffortNone>,
+    /// `None`: this row does not speak. Resolved default is encode Chat.
+    pub chat_completions: Option<ChatCompletionsEncode>,
     pub status: RowStatus,
     /// Closed issues this row records. Not looked up on GitHub.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -119,6 +121,13 @@ pub(crate) enum ChatStop {
 pub(crate) enum ReasoningEffortNone {
     /// Omit a trimmed effort of `none`. Other efforts stay.
     Omit,
+}
+
+/// Chat Completions request encode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatCompletionsEncode {
+    /// Return an error and do not build a Chat body.
+    Reject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -448,6 +457,16 @@ pub(crate) fn omits_reasoning_effort_none(model: &str) -> bool {
     resolve(MATRIX, model, |row| row.reasoning_effort_none) == Some(ReasoningEffortNone::Omit)
 }
 
+/// Chat Completions encode returns an error for this id.
+///
+/// The id match is the grok-4.20-multi-agent stop row: OpenAI leaf,
+/// hyphen family, including a suffix that starts after `-`.
+/// `grok-4.20-multi-agent-0309` matches. `grok-4.20-multi-agent0` does
+/// not. Responses encode is not this gate.
+pub(crate) fn chat_completions_rejected(model: &str) -> bool {
+    resolve(MATRIX, model, |row| row.chat_completions) == Some(ChatCompletionsEncode::Reject)
+}
+
 pub(crate) fn gpt5_sampling_from_rows(rows: &[MatrixRow], model: &str) -> Gpt5Sampling {
     resolve(rows, model, |row| row.gpt5_sampling).unwrap_or(Gpt5Sampling::Allow)
 }
@@ -567,6 +586,7 @@ const fn messages_row(
         gemini_xhigh: None,
         converse_sampling: None,
         reasoning_effort_none: None,
+        chat_completions: None,
         status: RowStatus::Contract,
         tracks: &[],
         extra_probes: &[],
@@ -604,6 +624,11 @@ const fn with_reasoning_effort_none(mut row: MatrixRow) -> MatrixRow {
     row
 }
 
+const fn with_chat_completions_reject(mut row: MatrixRow) -> MatrixRow {
+    row.chat_completions = Some(ChatCompletionsEncode::Reject);
+    row
+}
+
 const fn openai_row(
     stem: &'static str,
     kind: MatchKind,
@@ -634,6 +659,7 @@ const fn openai_row(
         gemini_xhigh: None,
         converse_sampling: None,
         reasoning_effort_none: None,
+        chat_completions: None,
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
@@ -663,6 +689,7 @@ const fn gemini_budget_row(tracks: &'static [u32], non_match: &'static str) -> M
         gemini_xhigh: None,
         converse_sampling: None,
         reasoning_effort_none: None,
+        chat_completions: None,
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
@@ -696,6 +723,7 @@ const fn gemini_xhigh_row(
         gemini_xhigh: Some(GeminiXHigh::Drop),
         converse_sampling: None,
         reasoning_effort_none: None,
+        chat_completions: None,
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
@@ -1150,7 +1178,7 @@ const MATRIX: &[MatrixRow] = &[
         &[875],
         "grok-4.30",
     ),
-    openai_row(
+    with_chat_completions_reject(openai_row(
         "grok-4.20-multi-agent",
         MatchKind::HyphenFamily,
         Some(ChatStop::DropWithPenalties),
@@ -1158,7 +1186,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         &[875],
         "grok-4.20-multi-agent0",
-    ),
+    )),
     gemini_budget_row(&[811, 823], "gemini-20"),
     gemini_xhigh_row("gemini-3.5-flash", &[874], "gemini-3.5-flash0"),
     gemini_xhigh_row("gemini-3.5-flash-lite", &[874], "gemini-3.5-flashlite"),
@@ -1292,10 +1320,10 @@ fn label_or<'a, T>(value: Option<T>, label: fn(T) -> &'a str) -> &'a str {
 #[cfg(test)]
 fn render_model_matrix_markdown() -> String {
     let mut lines = vec![
-        "A blank Messages sampling cell means keep. A blank Messages effort cell means write the trimmed effort unchanged. A blank effort none cell means send none. A blank Gemini xhigh cell means allow. A blank Converse sampling cell follows Messages sampling.".to_string(),
+        "A blank Messages sampling cell means keep. A blank Messages effort cell means write the trimmed effort unchanged. A blank effort none cell means send none. A blank Chat completions cell means encode. A blank Gemini xhigh cell means allow. A blank Converse sampling cell follows Messages sampling.".to_string(),
         String::new(),
-        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | Effort none | GPT-5 sampling | Gemini thinking | Gemini xhigh | Chat max tokens | Status | Tracks | Converse sampling | Non-match |".to_string(),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
+        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | Effort none | Chat completions | GPT-5 sampling | Gemini thinking | Gemini xhigh | Chat max tokens | Status | Tracks | Converse sampling | Non-match |".to_string(),
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
     ];
     for row in MATRIX {
         let tracks = row
@@ -1305,7 +1333,7 @@ fn render_model_matrix_markdown() -> String {
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | `{}` |",
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | `{}` |",
             row.stem,
             norm_label(row.norm),
             match_label(row.kind),
@@ -1316,6 +1344,7 @@ fn render_model_matrix_markdown() -> String {
             label_or(row.messages.effort, effort_label),
             label_or(row.chat_stop, stop_label),
             label_or(row.reasoning_effort_none, effort_none_label),
+            label_or(row.chat_completions, chat_completions_label),
             label_or(row.gpt5_sampling, sampling_label),
             label_or(row.gemini_thinking, gemini_label),
             label_or(row.gemini_xhigh, gemini_xhigh_label),
@@ -1424,6 +1453,13 @@ fn stop_label(value: ChatStop) -> &'static str {
 fn effort_none_label(value: ReasoningEffortNone) -> &'static str {
     match value {
         ReasoningEffortNone::Omit => "omit none",
+    }
+}
+
+#[cfg(test)]
+fn chat_completions_label(value: ChatCompletionsEncode) -> &'static str {
+    match value {
+        ChatCompletionsEncode::Reject => "reject",
     }
 }
 
@@ -2044,6 +2080,7 @@ mod tests {
             gemini_xhigh: None,
             converse_sampling: None,
             reasoning_effort_none: None,
+            chat_completions: None,
             status: RowStatus::Gap { issue: 900 },
             tracks: &[],
             extra_probes: &[],
@@ -2092,7 +2129,8 @@ mod tests {
                 || row.chat_max_tokens.is_some()
                 || row.gemini_thinking.is_some()
                 || row.gemini_xhigh.is_some()
-                || row.reasoning_effort_none.is_some();
+                || row.reasoning_effort_none.is_some()
+                || row.chat_completions.is_some();
             if row.norm == IdNorm::Messages {
                 assert!(messages_set.iter().all(|set| *set), "{}", row.stem);
                 assert!(!other, "{}", row.stem);
@@ -5033,8 +5071,6 @@ mod tests {
             "grok-4.6",
             "grok-4.5",
             "grok-4.3",
-            "grok-4.20-multi-agent",
-            "grok-4.20-multi-agent-beta",
         ] {
             assert_chat_drops_stop_and_penalties(model);
         }
@@ -5226,25 +5262,86 @@ mod tests {
             "grok-4.50",
             "grok-4.70",
             "grok-4.60",
-            "grok-4.20-multi-agent",
             "grok-4.20-multi-agent0",
             "a.b.xai.grok-4.6",
         ] {
             assert_chat_effort(model, "none", true);
             assert_responses_effort(model, "none", true);
         }
-        for model in [
-            "grok-4.7",
-            "grok-4.6",
-            "grok-4.5",
-            "grok-4.3",
-            "grok-4.20-multi-agent",
-        ] {
+        assert_responses_effort("grok-4.20-multi-agent", "none", true);
+        for model in ["grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3"] {
             for effort in ["low", "medium", "high", "xhigh"] {
                 assert_chat_effort(model, effort, true);
                 assert_responses_effort(model, effort, true);
             }
         }
+        for effort in ["low", "medium", "high", "xhigh"] {
+            assert_responses_effort("grok-4.20-multi-agent", effort, true);
+        }
+    }
+
+    fn encode_wire(
+        wire: Wire,
+        model: &str,
+        sampling: IrSampling,
+    ) -> Result<(Value, LossReport), crate::MapError> {
+        let ir = request_for(model, sampling);
+        let profile = crate::parse_profile_str(&format!(
+            "schema_version = 1\nid = \"matrix\"\nwire = \"{}\"\n",
+            wire.as_str()
+        ))
+        .expect("profile");
+        let (bytes, report) = crate::encode(wire, &ir, &profile)?;
+        Ok((serde_json::from_slice(&bytes).expect("json"), report))
+    }
+
+    #[test]
+    fn multi_agent_chat_encode_is_rejected() {
+        for model in [
+            "grok-4.20-multi-agent",
+            "grok-4.20-multi-agent-0309",
+            "grok-4.20-multi-agent-beta",
+            "sxs-grok-4.20-multi-agent",
+        ] {
+            let err = encode_wire(Wire::ChatCompletions, model, IrSampling::default())
+                .expect_err("chat body");
+            match err {
+                crate::MapError::HardError { detail, .. } => {
+                    assert!(detail.contains("chat completions"), "{model} {detail}");
+                }
+                other => panic!("{model} expected a chat completions error, got {other}"),
+            }
+        }
+        encode_wire(
+            Wire::ChatCompletions,
+            "grok-4.20-multi-agent0",
+            IrSampling::default(),
+        )
+        .expect("non-match still encodes");
+        let (body, report) = encode_wire(
+            Wire::Responses,
+            "grok-4.20-multi-agent-0309",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("none".into());
+            }),
+        )
+        .expect("responses");
+        assert!(body.get("input").is_some(), "{body}");
+        assert!(body.get("messages").is_none(), "{body}");
+        assert_eq!(
+            body.pointer("/reasoning/effort").and_then(Value::as_str),
+            Some("none"),
+            "{body}"
+        );
+        assert_no_detail(&report, "model rejects reasoning effort none");
+        assert_chat_effort("grok-4.7", "none", false);
+        assert_chat_effort("grok-4.7", "high", true);
+        assert_chat_effort("grok-4.7", "xhigh", true);
+        assert_responses_effort("grok-4.7", "xhigh", true);
+        assert_responses_effort("grok-4.7", "high", true);
+        assert_responses_effort("grok-4.20-multi-agent", "none", true);
+        assert_responses_effort("grok-4.20-multi-agent", "high", true);
+        assert_responses_effort("grok-4.20-multi-agent", "xhigh", true);
     }
 
     fn row_sets_policy(row: &MatrixRow) -> bool {
@@ -5260,6 +5357,7 @@ mod tests {
             || row.gemini_xhigh.is_some()
             || row.converse_sampling.is_some()
             || row.reasoning_effort_none.is_some()
+            || row.chat_completions.is_some()
     }
 
     fn stem_without_last_hyphen(stem: &str) -> Option<String> {
@@ -5799,6 +5897,34 @@ mod tests {
         encode_gemini_thinking_neighbor(row);
         encode_xhigh_neighbor(row);
         encode_effort_none_neighbor(row);
+        encode_chat_completions_neighbor(row);
+    }
+
+    fn encode_chat_completions_neighbor(row: &MatrixRow) {
+        if row.chat_completions.is_none() {
+            return;
+        }
+        assert_neighbor_wins(
+            row,
+            "chat_completions",
+            |candidate| candidate.chat_completions,
+            |value| matches!(value, super::ChatCompletionsEncode::Reject),
+        );
+        let model = row.non_match;
+        let profile = crate::parse_profile_str(
+            "schema_version = 1\nid = \"matrix\"\nwire = \"chat-completions\"\n",
+        )
+        .expect("profile");
+        let ir = request_for(model, IrSampling::default());
+        if super::chat_completions_rejected(model) {
+            let err = crate::encode(Wire::ChatCompletions, &ir, &profile).expect_err("chat");
+            assert!(
+                err.to_string().contains("chat completions"),
+                "{model} {err}"
+            );
+        } else {
+            crate::encode(Wire::ChatCompletions, &ir, &profile).expect("chat");
+        }
     }
 
     #[test]
@@ -6051,13 +6177,7 @@ mod tests {
             assert_messages_keeps_temperature(model);
             assert_converse_keeps_temperature(model);
         }
-        for model in [
-            "grok-4.7",
-            "grok-4.6",
-            "grok-4.5",
-            "grok-4.3",
-            "grok-4.20-multi-agent",
-        ] {
+        for model in ["grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3"] {
             assert_chat_keeps_temperature(model);
         }
         for model in [

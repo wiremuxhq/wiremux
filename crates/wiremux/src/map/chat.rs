@@ -502,6 +502,12 @@ pub(super) fn encode(
     tools: &[PreparedTool],
     report: &mut LossReport,
 ) -> Result<Value, MapError> {
+    if super::matrix::chat_completions_rejected(&ir.model) {
+        return Err(MapError::hard(
+            "model",
+            "chat completions reject this model",
+        ));
+    }
     super::reject_blank_tool_ids(ir)?;
     super::reject_blank_tool_names(ir)?;
     super::refuse_tool_error_without_slot(ir, Wire::ChatCompletions)?;
