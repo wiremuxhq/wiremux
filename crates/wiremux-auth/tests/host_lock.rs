@@ -64,6 +64,28 @@ fn cargo_lock_pins_reviewed_reqwest() {
     );
 }
 
+/// zbus 5.19.2 patches RUSTSEC-2026-0740 and RUSTSEC-2026-0741.
+/// keyring stays 4.2. See #871.
+#[test]
+fn cargo_lock_pins_zbus_5192() {
+    let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+    let zbus = lock_package_version(lock, "zbus");
+    assert!(
+        semver3(zbus) >= (5, 19, 2),
+        "Cargo.lock zbus must be 5.19.2 or newer on the 5.x line, got {zbus}"
+    );
+    let zvariant = lock_package_version(lock, "zvariant");
+    assert!(
+        semver3(zvariant) >= (5, 15, 2),
+        "Cargo.lock zvariant must be 5.15.2 or newer, got {zvariant}"
+    );
+    let keyring = lock_package_version(lock, "keyring");
+    assert_eq!(
+        keyring, "4.2.0",
+        "Cargo.lock keyring must stay 4.2.0, got {keyring}"
+    );
+}
+
 fn lock_package_version<'a>(lock: &'a str, name: &str) -> &'a str {
     let header = format!("name = \"{name}\"");
     let mut lines = lock.lines();

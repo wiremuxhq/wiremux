@@ -690,6 +690,22 @@ fn proxy_rejects_browser_origin() {
 }
 
 #[test]
+fn proxy_allows_loopback_origin() {
+    let (_home, child, listen) = spawn_guard_proxy();
+    let origin = format!("http://127.0.0.1:{}", listen.port());
+    let req = format!(
+        "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+        listen.port()
+    );
+    let resp = raw_http(listen, &req);
+    kill_proxy(child);
+    assert!(
+        !resp.contains("forbidden origin") && resp.contains("400"),
+        "loopback Origin must pass the CSRF guard, got: {resp:?}"
+    );
+}
+
+#[test]
 fn proxy_rejects_cross_site_fetch() {
     let (_home, child, listen) = spawn_guard_proxy();
     let req = "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: cross-site\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
