@@ -101,7 +101,7 @@ enum AuthCommand {
 enum ProfileCommand {
     /// Print catalog ids (shipped plus user overlay dirs).
     List,
-    /// Gist lint: refuse code-exec, print resolved URLs with secrets redacted.
+    /// Check a profile id or file: refuse code-exec and pasted credential keys; print resolved URLs with secrets redacted.
     Validate {
         /// Profile id or file path.
         path: PathBuf,

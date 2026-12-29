@@ -42,7 +42,7 @@ pub fn list_cli_profiles() -> Result<Vec<String>, ProfileError> {
     list_profiles(&LoadOptions::default())
 }
 
-/// Gist lint output: resolved URLs with secrets redacted.
+/// Validate report: resolved URLs with secrets redacted.
 pub fn validate_report(profile: &ResolvedProfile) -> String {
     let mut lines = Vec::new();
     lines.push(format!("id: {}", profile.id));
@@ -135,6 +135,16 @@ pub fn login_plan(profile: &ResolvedProfile) -> LoginPlan {
                     "auth login does not apply to profile `{}` (token comes from access_env {})",
                     profile.id,
                     profile.access_env.join(", ")
+                ),
+            };
+        }
+        let header_envs = wiremux_auth::shipped_header_env_names(&profile.id);
+        if !header_envs.is_empty() {
+            return LoginPlan::NotReady {
+                reason: format!(
+                    "auth login does not apply to profile `{}` (token comes from [headers] env {})",
+                    profile.id,
+                    header_envs.join(", ")
                 ),
             };
         }
@@ -856,6 +866,25 @@ mod tests {
     }
 
     #[test]
+    fn login_plan_openrouter_codex_names_header() {
+        let _home = wiremux_auth::IsolatedHome::new();
+        let profile = shipped("openrouter-codex");
+        match login_plan(&profile) {
+            LoginPlan::NotReady { reason } => {
+                assert!(
+                    reason.contains("OPENROUTER_API_KEY"),
+                    "header login must name OPENROUTER_API_KEY, got {reason}"
+                );
+                assert!(
+                    !reason.contains("needs an [oauth] table"),
+                    "header login must not ask for an oauth table, got {reason}"
+                );
+            }
+            other => panic!("expected not-ready, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn login_plan_openai_names_access_env() {
         let profile = shipped("openai");
         match login_plan(&profile) {
@@ -972,6 +1001,16 @@ login = "none"
                             );
                         }
                         continue;
+                    }
+                    if profile.oauth.is_none() {
+                        let header_envs = wiremux_auth::shipped_header_env_names(id);
+                        if !header_envs.is_empty() {
+                            assert!(!reason.contains("needs an [oauth] table"), "{id}: {reason}");
+                            for env in &header_envs {
+                                assert!(reason.contains(env), "{id} must name {env}: {reason}");
+                            }
+                            continue;
+                        }
                     }
                     if *id == "openai-codex-oauth" {
                         assert!(reason.contains("`openai-codex`"), "{id}: {reason}");

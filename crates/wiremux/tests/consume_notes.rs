@@ -154,6 +154,12 @@ fn consume_notes_do_not_claim_consume_is_unstarted() {
         "notes must say openai-codex-oauth is catalog-present and login-disabled"
     );
     assert!(
+        notes.contains("`auth login openrouter-codex`")
+            && notes.contains("`OPENROUTER_API_KEY`")
+            && notes.contains("does not ask for an oauth table"),
+        "notes must say openrouter-codex login names the header env"
+    );
+    assert!(
         notes.contains("WireClient")
             && notes.contains("TransientKind")
             && notes.contains("is_connect()")

@@ -363,6 +363,54 @@ api_key = "sk-live-secret-value"
 }
 
 #[test]
+fn camel_case_secret_keys_are_refused_without_the_value() {
+    for key in [
+        "apiKey",
+        "apikey",
+        "token",
+        "access_token",
+        "accessToken",
+        "clientSecret",
+    ] {
+        let body = format!("schema_version = 1\nid = \"x\"\n{key} = \"sk-live-secret-value\"\n");
+        let err = parse_via_file(&format!("{key}.toml"), &body)
+            .expect_err("pasted secret key must refuse");
+        let text = err.to_string();
+        assert!(
+            text.contains(&format!("unknown key `{key}`")),
+            "must name {key}, got {text}"
+        );
+        assert!(
+            !text.contains("sk-live-secret-value"),
+            "must not echo the secret for {key}, got {text}"
+        );
+    }
+}
+
+#[test]
+fn header_named_camel_api_key_is_refused() {
+    let err = parse_via_file(
+        "header-apiKey.toml",
+        r#"
+schema_version = 1
+id = "header-key"
+[headers]
+apiKey = "sk-live-secret-value"
+"#,
+    )
+    .expect_err("header apiKey is not Authorization");
+    let text = err.to_string();
+    assert!(
+        text.contains("unknown header `apiKey`"),
+        "error must name the header, got {text}"
+    );
+    assert!(
+        !text.contains("sk-live-secret-value"),
+        "error must not echo the secret, got {text}"
+    );
+}
+
+#[test]
 fn extra_profile_parse_error_names_the_file() {
     let dir = std::env::temp_dir().join(format!(
         "wiremux-auth-pr2-{}-{}",
