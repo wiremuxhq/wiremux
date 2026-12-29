@@ -87,7 +87,7 @@ pub fn shipped_profile_ids() -> &'static [&'static str] {
 
 /// `{env:VAR}` names in the shipped `[headers]` table, before subst.
 ///
-/// Load unsets a missing header value, so [`ResolvedProfile::http`]
+/// Load unsets a missing header value, so [`crate::ResolvedProfile::http`]
 /// headers are empty when the env is unset. Login still needs the name.
 #[must_use]
 pub fn shipped_header_env_names(id: &str) -> Vec<String> {
