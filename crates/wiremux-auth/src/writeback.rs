@@ -727,7 +727,7 @@ mod tests {
         )
         .expect_err("ambiguous");
         assert!(
-            err.to_string().contains("client_id"),
+            err.to_string().contains("2 issuer entries"),
             "ambiguous issuer must name client_id, got {err}"
         );
     }
@@ -743,7 +743,9 @@ mod tests {
         )
         .expect_err("two named entries");
         assert!(
-            err.to_string().contains("client_id") && err.to_string().contains("named entries"),
+            err.to_string().contains("client_id")
+                && err.to_string().contains("named entries")
+                && err.to_string().contains("2 named entries"),
             "ambiguous named entries must name client_id, got {err}"
         );
         assert_eq!(

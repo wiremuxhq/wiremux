@@ -3044,7 +3044,11 @@ mod tests {
             Some(true),
             "{body}"
         );
-        assert!(body.get("max_completion_tokens").is_some(), "{body}");
+        assert_eq!(
+            body.get("max_completion_tokens").and_then(Value::as_u64),
+            Some(32),
+            "{body}"
+        );
 
         let (body, _) = encode_on(
             Wire::ChatCompletions,
