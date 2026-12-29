@@ -1577,7 +1577,15 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        body["reasoning_effort"] = json!(effort);
+        if effort.trim() == "none" && super::matrix::omits_reasoning_effort_none(&ir.model) {
+            report.record(
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                super::matrix::MODEL_REJECTS_REASONING_EFFORT_NONE,
+            );
+        } else {
+            body["reasoning_effort"] = json!(effort);
+        }
     }
     if s.max_reasoning_tokens.is_some() {
         report.record("sampling.max_reasoning_tokens", LossAction::Drop, "no slot");

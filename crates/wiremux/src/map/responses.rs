@@ -1752,7 +1752,15 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        body["reasoning"] = json!({ "effort": effort });
+        if effort.trim() == "none" && super::matrix::omits_reasoning_effort_none(&ir.model) {
+            report.record(
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                super::matrix::MODEL_REJECTS_REASONING_EFFORT_NONE,
+            );
+        } else {
+            body["reasoning"] = json!({ "effort": effort });
+        }
     }
     if s.include_thoughts == Some(true) {
         if !body.get("reasoning").is_some_and(Value::is_object) {

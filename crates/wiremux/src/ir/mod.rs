@@ -162,7 +162,14 @@ pub struct IrSampling {
     /// `x-high` degrades to `xhigh`). Messages Opus 4.6 and Sonnet 4.6
     /// write `max` when the trimmed effort is `xhigh` and record
     /// `model rejects effort xhigh`. Other Messages ids write `xhigh`
-    /// unchanged.
+    /// unchanged. Chat Completions and Responses omit a trimmed effort
+    /// of `none` for grok-4.7, grok-4.6, and grok-4.5. The id match is
+    /// the Grok stop row, so `grok-4.5-internal` matches `grok-4.5` and
+    /// `grok-4.50` does not. The loss detail is
+    /// `model rejects reasoning effort none`. `low`, `medium`, `high`,
+    /// and `xhigh` stay as written. Chat temperature stays. `grok-4.3`
+    /// still sends `none`. `grok-4.30` is not grok-4.3.
+    /// grok-4.20-multi-agent still sends `none`.
     pub reasoning_effort: Option<String>,
     /// Host cap on reasoning tokens.
     ///

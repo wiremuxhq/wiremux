@@ -30,6 +30,8 @@ pub(crate) struct MatrixRow {
     /// sampling. `Reject` drops Converse `temperature` and `topP` even
     /// when Chat and Messages still send them.
     pub converse_sampling: Option<MessagesSampling>,
+    /// `None`: this row does not speak. Resolved default is send `none`.
+    pub reasoning_effort_none: Option<ReasoningEffortNone>,
     pub status: RowStatus,
     /// Closed issues this row records. Not looked up on GitHub.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -110,6 +112,13 @@ pub(crate) enum ChatStop {
     Drop,
     /// Drop `stop`, `presence_penalty`, and `frequency_penalty` together.
     DropWithPenalties,
+}
+
+/// Chat and Responses reasoning effort `none`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReasoningEffortNone {
+    /// Omit a trimmed effort of `none`. Other efforts stay.
+    Omit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,6 +227,7 @@ pub(crate) const MODEL_REJECTS_STOP: &str = "model rejects stop";
 pub(crate) const MODEL_REJECTS_PRESENCE_PENALTY: &str = "model rejects presence_penalty";
 pub(crate) const MODEL_REJECTS_FREQUENCY_PENALTY: &str = "model rejects frequency_penalty";
 pub(crate) const MODEL_REJECTS_THINKING_LEVEL_XHIGH: &str = "model rejects thinkingLevel xhigh";
+pub(crate) const MODEL_REJECTS_REASONING_EFFORT_NONE: &str = "model rejects reasoning effort none";
 pub(crate) const BETWEEN_TOOLS_OMITS_BUDGET: &str = "between_tools omits thinking budget";
 
 pub(crate) enum EffortWrite<'a> {
@@ -427,6 +437,17 @@ pub(crate) fn chat_stop_policy(model: &str) -> ChatStop {
     chat_stop_from_rows(MATRIX, model)
 }
 
+/// Chat and Responses omit trimmed reasoning effort `none`.
+///
+/// The id match is the Grok stop row: OpenAI leaf, hyphen family,
+/// including a suffix that starts after `-`. Only grok-4.7, grok-4.6,
+/// and grok-4.5 speak. `grok-4.5-internal` matches `grok-4.5`.
+/// `grok-4.50` does not. grok-4.3 and grok-4.20-multi-agent still send
+/// `none`.
+pub(crate) fn omits_reasoning_effort_none(model: &str) -> bool {
+    resolve(MATRIX, model, |row| row.reasoning_effort_none) == Some(ReasoningEffortNone::Omit)
+}
+
 pub(crate) fn gpt5_sampling_from_rows(rows: &[MatrixRow], model: &str) -> Gpt5Sampling {
     resolve(rows, model, |row| row.gpt5_sampling).unwrap_or(Gpt5Sampling::Allow)
 }
@@ -545,6 +566,7 @@ const fn messages_row(
         gemini_thinking: None,
         gemini_xhigh: None,
         converse_sampling: None,
+        reasoning_effort_none: None,
         status: RowStatus::Contract,
         tracks: &[],
         extra_probes: &[],
@@ -577,6 +599,11 @@ const fn with_converse_sampling(mut row: MatrixRow, sampling: MessagesSampling) 
     row
 }
 
+const fn with_reasoning_effort_none(mut row: MatrixRow) -> MatrixRow {
+    row.reasoning_effort_none = Some(ReasoningEffortNone::Omit);
+    row
+}
+
 const fn openai_row(
     stem: &'static str,
     kind: MatchKind,
@@ -606,6 +633,7 @@ const fn openai_row(
         gemini_thinking: None,
         gemini_xhigh: None,
         converse_sampling: None,
+        reasoning_effort_none: None,
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
@@ -634,6 +662,7 @@ const fn gemini_budget_row(tracks: &'static [u32], non_match: &'static str) -> M
         gemini_thinking: Some(GeminiThinking::BudgetNotLevel),
         gemini_xhigh: None,
         converse_sampling: None,
+        reasoning_effort_none: None,
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
@@ -666,6 +695,7 @@ const fn gemini_xhigh_row(
         gemini_thinking: None,
         gemini_xhigh: Some(GeminiXHigh::Drop),
         converse_sampling: None,
+        reasoning_effort_none: None,
         status: RowStatus::Contract,
         tracks,
         extra_probes: &[],
@@ -1078,7 +1108,7 @@ const MATRIX: &[MatrixRow] = &[
         &[873],
         "gpt-5.40",
     ),
-    openai_row(
+    with_reasoning_effort_none(openai_row(
         "grok-4.7",
         MatchKind::HyphenFamily,
         Some(ChatStop::DropWithPenalties),
@@ -1086,9 +1116,9 @@ const MATRIX: &[MatrixRow] = &[
         None,
         &[875],
         "grok-4.70",
-    ),
+    )),
     probed(
-        with_converse_sampling(
+        with_reasoning_effort_none(with_converse_sampling(
             openai_row(
                 "grok-4.6",
                 MatchKind::HyphenFamily,
@@ -1099,10 +1129,10 @@ const MATRIX: &[MatrixRow] = &[
                 "grok-4.60",
             ),
             MessagesSampling::Reject,
-        ),
+        )),
         &["us.xai.grok-4.6", "global.xai.grok-4.6", "xai.grok-4.6"],
     ),
-    openai_row(
+    with_reasoning_effort_none(openai_row(
         "grok-4.5",
         MatchKind::HyphenFamily,
         Some(ChatStop::DropWithPenalties),
@@ -1110,7 +1140,7 @@ const MATRIX: &[MatrixRow] = &[
         None,
         &[875],
         "grok-4.50",
-    ),
+    )),
     openai_row(
         "grok-4.3",
         MatchKind::HyphenFamily,
@@ -1262,10 +1292,10 @@ fn label_or<'a, T>(value: Option<T>, label: fn(T) -> &'a str) -> &'a str {
 #[cfg(test)]
 fn render_model_matrix_markdown() -> String {
     let mut lines = vec![
-        "A blank Messages sampling cell means keep. A blank Messages effort cell means write the trimmed effort unchanged. A blank Gemini xhigh cell means allow. A blank Converse sampling cell follows Messages sampling.".to_string(),
+        "A blank Messages sampling cell means keep. A blank Messages effort cell means write the trimmed effort unchanged. A blank effort none cell means send none. A blank Gemini xhigh cell means allow. A blank Converse sampling cell follows Messages sampling.".to_string(),
         String::new(),
-        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | GPT-5 sampling | Gemini thinking | Gemini xhigh | Chat max tokens | Status | Tracks | Converse sampling | Non-match |".to_string(),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
+        "| Stem | Norm | Match | Messages requested | Messages disabled | Messages tool | Messages sampling | Messages effort | Chat stop | Effort none | GPT-5 sampling | Gemini thinking | Gemini xhigh | Chat max tokens | Status | Tracks | Converse sampling | Non-match |".to_string(),
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_string(),
     ];
     for row in MATRIX {
         let tracks = row
@@ -1275,7 +1305,7 @@ fn render_model_matrix_markdown() -> String {
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | `{}` |",
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | `{}` |",
             row.stem,
             norm_label(row.norm),
             match_label(row.kind),
@@ -1285,6 +1315,7 @@ fn render_model_matrix_markdown() -> String {
             label_or(row.messages.sampling, messages_sampling_label),
             label_or(row.messages.effort, effort_label),
             label_or(row.chat_stop, stop_label),
+            label_or(row.reasoning_effort_none, effort_none_label),
             label_or(row.gpt5_sampling, sampling_label),
             label_or(row.gemini_thinking, gemini_label),
             label_or(row.gemini_xhigh, gemini_xhigh_label),
@@ -1386,6 +1417,13 @@ fn stop_label(value: ChatStop) -> &'static str {
         ChatStop::Send => "send",
         ChatStop::Drop => "drop",
         ChatStop::DropWithPenalties => "drop with penalties",
+    }
+}
+
+#[cfg(test)]
+fn effort_none_label(value: ReasoningEffortNone) -> &'static str {
+    match value {
+        ReasoningEffortNone::Omit => "omit none",
     }
 }
 
@@ -2005,6 +2043,7 @@ mod tests {
             gemini_thinking: None,
             gemini_xhigh: None,
             converse_sampling: None,
+            reasoning_effort_none: None,
             status: RowStatus::Gap { issue: 900 },
             tracks: &[],
             extra_probes: &[],
@@ -2052,7 +2091,8 @@ mod tests {
                 || row.gpt5_sampling.is_some()
                 || row.chat_max_tokens.is_some()
                 || row.gemini_thinking.is_some()
-                || row.gemini_xhigh.is_some();
+                || row.gemini_xhigh.is_some()
+                || row.reasoning_effort_none.is_some();
             if row.norm == IdNorm::Messages {
                 assert!(messages_set.iter().all(|set| *set), "{}", row.stem);
                 assert!(!other, "{}", row.stem);
@@ -5111,6 +5151,102 @@ mod tests {
         }
     }
 
+    fn assert_chat_effort(model: &str, effort: &str, sent: bool) {
+        let (body, report) = encode_on(
+            Wire::ChatCompletions,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some(effort.into());
+                sampling.temperature = Some(0.2);
+            }),
+        );
+        assert!(body.get("messages").is_some(), "{model} {body}");
+        assert!(near(&body, "temperature", 0.2), "{model} {body}");
+        assert_no_detail(&report, super::MODEL_REJECTS_TEMPERATURE);
+        if sent {
+            assert_eq!(
+                body.get("reasoning_effort").and_then(Value::as_str),
+                Some(effort),
+                "{model} {body}"
+            );
+            assert_no_detail(&report, "model rejects reasoning effort none");
+        } else {
+            assert!(body.get("reasoning_effort").is_none(), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "model rejects reasoning effort none",
+            );
+        }
+    }
+
+    fn assert_responses_effort(model: &str, effort: &str, sent: bool) {
+        let (body, report) = encode_on(
+            Wire::Responses,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some(effort.into());
+            }),
+        );
+        assert!(body.get("input").is_some(), "{model} {body}");
+        let got = body.pointer("/reasoning/effort").and_then(Value::as_str);
+        if sent {
+            assert_eq!(got, Some(effort), "{model} {body}");
+            assert_no_detail(&report, "model rejects reasoning effort none");
+        } else {
+            assert!(got.is_none(), "{model} {body}");
+            assert!(body.get("reasoning").is_none(), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "model rejects reasoning effort none",
+            );
+        }
+    }
+
+    #[test]
+    fn grok_none_effort_is_omitted_when_the_model_rejects_it() {
+        for model in [
+            "grok-4.7",
+            "grok-4.6",
+            "grok-4.5",
+            "grok-4.5-internal",
+            "sxs-grok-4.7",
+            "xai/grok-4.7",
+            "us.xai.grok-4.6",
+        ] {
+            assert_chat_effort(model, "none", false);
+            assert_responses_effort(model, "none", false);
+        }
+        for model in [
+            "grok-4.3",
+            "grok-4.30",
+            "grok-4.50",
+            "grok-4.70",
+            "grok-4.60",
+            "grok-4.20-multi-agent",
+            "grok-4.20-multi-agent0",
+            "a.b.xai.grok-4.6",
+        ] {
+            assert_chat_effort(model, "none", true);
+            assert_responses_effort(model, "none", true);
+        }
+        for model in [
+            "grok-4.7",
+            "grok-4.6",
+            "grok-4.5",
+            "grok-4.3",
+            "grok-4.20-multi-agent",
+        ] {
+            for effort in ["low", "medium", "high", "xhigh"] {
+                assert_chat_effort(model, effort, true);
+                assert_responses_effort(model, effort, true);
+            }
+        }
+    }
+
     fn row_sets_policy(row: &MatrixRow) -> bool {
         row.messages.requested.is_some()
             || row.messages.disabled.is_some()
@@ -5123,6 +5259,7 @@ mod tests {
             || row.gemini_thinking.is_some()
             || row.gemini_xhigh.is_some()
             || row.converse_sampling.is_some()
+            || row.reasoning_effort_none.is_some()
     }
 
     fn stem_without_last_hyphen(stem: &str) -> Option<String> {
@@ -5618,6 +5755,42 @@ mod tests {
         assert!(config.get("thinkingBudget").is_none(), "{model} {body}");
     }
 
+    fn encode_effort_none_neighbor(row: &MatrixRow) {
+        if row.reasoning_effort_none.is_none() {
+            return;
+        }
+        assert_neighbor_wins(
+            row,
+            "reasoning_effort_none",
+            |candidate| candidate.reasoning_effort_none,
+            |value| matches!(value, super::ReasoningEffortNone::Omit),
+        );
+        let model = row.non_match;
+        let (body, report) = encode_on(
+            Wire::ChatCompletions,
+            model,
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("none".into());
+            }),
+        );
+        if super::omits_reasoning_effort_none(model) {
+            assert!(body.get("reasoning_effort").is_none(), "{model} {body}");
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                "model rejects reasoning effort none",
+            );
+        } else {
+            assert_eq!(
+                body.get("reasoning_effort").and_then(Value::as_str),
+                Some("none"),
+                "{model} {body}"
+            );
+            assert_no_detail(&report, "model rejects reasoning effort none");
+        }
+    }
+
     fn encode_neighbor(row: &MatrixRow) {
         encode_messages_neighbor(row);
         encode_stop_neighbor(row);
@@ -5625,6 +5798,7 @@ mod tests {
         encode_max_tokens_neighbor(row);
         encode_gemini_thinking_neighbor(row);
         encode_xhigh_neighbor(row);
+        encode_effort_none_neighbor(row);
     }
 
     #[test]
