@@ -148,14 +148,7 @@ fn reject_bare_chat_error(value: &Value) -> Result<(), MapError> {
     if crate::completion::json_has_completion(value) {
         return Ok(());
     }
-    if let Some(text) = crate::completion::json_string_error(value) {
-        return Err(MapError::Invalid(text.to_string()));
-    }
-    if let Some(detail) = value
-        .get("error")
-        .filter(|err| err.is_object())
-        .and_then(crate::completion::error_object_detail)
-    {
+    if let Some(detail) = crate::completion::bare_error_detail(value) {
         return Err(MapError::Invalid(detail));
     }
     Ok(())

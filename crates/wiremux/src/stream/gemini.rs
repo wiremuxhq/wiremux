@@ -328,11 +328,7 @@ pub(super) fn map_finish(reason: &str, has_function_call: bool) -> String {
 }
 
 fn gemini_error_detail(value: &Value) -> Option<String> {
-    if let Some(text) = crate::completion::json_string_error(value) {
-        return Some(text.to_string());
-    }
-    let err = value.get("error").filter(|item| item.is_object())?;
-    Some(crate::completion::error_object_detail(err).unwrap_or_else(|| "vendor error".to_string()))
+    crate::completion::bare_error_detail(value)
 }
 
 pub(super) fn map_block(reason: &str) -> String {

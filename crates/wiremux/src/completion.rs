@@ -91,6 +91,28 @@ pub(crate) fn error_object_detail(err: &Value) -> Option<String> {
     }
 }
 
+/// String `error`, or text from an `error` object.
+///
+/// [`error_object_detail`] is the formatter. `None` there means nothing
+/// printable. This function is the caller policy: an object that is
+/// present and has nothing printable is `vendor error`.
+///
+/// Do not call this for a real Responses object (`status` set, or
+/// `object` equal to `response`) or for a Converse stream frame.
+/// Those callers keep [`error_object_detail`] and their own terminal.
+pub(crate) fn bare_error_detail(value: &Value) -> Option<String> {
+    if let Some(text) = json_string_error(value) {
+        return Some(text.to_string());
+    }
+    let err = value.get("error").filter(|err| err.is_object())?;
+    Some(bare_object_detail(err))
+}
+
+/// [`error_object_detail`], or `vendor error` when that returns `None`.
+pub(crate) fn bare_object_detail(err: &Value) -> String {
+    error_object_detail(err).unwrap_or_else(|| "vendor error".to_string())
+}
+
 fn array_any(value: &Value, key: &str, pred: impl Fn(&Value) -> bool) -> bool {
     value
         .get(key)
