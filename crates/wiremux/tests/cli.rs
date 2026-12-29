@@ -379,6 +379,29 @@ fn auth_login_openai_names_access_env() {
 }
 
 #[test]
+fn auth_login_openrouter_codex_names_header() {
+    let (_home, mut cmd) = isolated_home();
+    let out = cmd
+        .args(["auth", "login", "--profile", "openrouter-codex"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(2), "{:?}", out);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains("OPENROUTER_API_KEY"),
+        "expected OPENROUTER_API_KEY, got: {text}"
+    );
+    assert!(
+        !text.contains("needs an [oauth] table"),
+        "must not ask for an oauth table, got: {text}"
+    );
+}
+
+#[test]
 fn auth_status_xai_access_env_is_available() {
     let (_home, mut cmd) = isolated_home();
     let secret = "xai-test-must-not-print-this-value";

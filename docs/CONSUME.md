@@ -511,7 +511,8 @@ Shipped catalog ids:
 Shipped `openai-codex-oauth` is catalog-present with `login = none`
 and empty `client_id`. `wiremux auth login` exits not-ready. Hosts
 that need Codex use `openai-codex` (API key). Do not fill a product
-client id.
+client id. `auth login openrouter-codex` names `OPENROUTER_API_KEY`
+and does not ask for an oauth table.
 
 Also shipped: `grok-ollama`,
 `xai-oauth` (`https://api.x.ai`), `xai-grok-build` (Grok Build CLI

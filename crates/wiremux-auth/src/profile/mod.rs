@@ -17,7 +17,7 @@ pub use load::{
 pub use parse::parse_profile_str;
 #[cfg(feature = "net")]
 pub(crate) use refuse::is_loopback_http;
-pub use shipped::shipped_profile_ids;
+pub use shipped::{shipped_header_env_names, shipped_profile_ids};
 pub use types::{
     AuthScheme, Betas, CredsFormat, Dialect, ExpiresUnit, Fingerprint, ForbiddenFieldPolicy, Http,
     ListMerge, LoadOptions, Login, OauthPack, ResolvedProfile, SCHEMA_VERSION_MAX,

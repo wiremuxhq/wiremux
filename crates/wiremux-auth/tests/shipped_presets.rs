@@ -9,8 +9,8 @@ use std::time::Duration;
 use wiremux_auth::{
     AuthScheme, GROK_CHAT_PROXY_CLIENT_IDENTIFIER, GROK_CHAT_PROXY_CLIENT_VERSION, IsolatedHome,
     LoadOptions, Login, PlantCredentials, ProfileError, TokenProvider, TokenRequestFormat,
-    ToolTypePolicy, Wire, list_profiles, load_profile, provider_from_profile, shipped_profile_ids,
-    token_for_profile,
+    ToolTypePolicy, Wire, list_profiles, load_profile, provider_from_profile,
+    shipped_header_env_names, shipped_profile_ids, token_for_profile,
 };
 
 fn presets_dir() -> PathBuf {
@@ -39,6 +39,19 @@ fn shipped_profile_ids_match_preset_files() {
         table_ids, file_ids,
         "shipped_profile_ids must match every presets/*.toml stem"
     );
+}
+
+#[test]
+fn shipped_header_env_names_openrouter_codex() {
+    assert_eq!(
+        shipped_header_env_names("openrouter-codex"),
+        vec!["OPENROUTER_API_KEY".to_string()]
+    );
+    assert!(
+        shipped_header_env_names("openai").is_empty(),
+        "access_env is not a header env"
+    );
+    assert!(shipped_header_env_names("no-such-profile").is_empty());
 }
 
 #[test]
