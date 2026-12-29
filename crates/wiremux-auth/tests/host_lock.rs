@@ -43,3 +43,58 @@ fn cargo_toml_aligns_keyring_reqwest_toml() {
         "jsonwebtoken line must not pin version 10 or 11, got:\n{manifest}"
     );
 }
+
+/// `reqwest` 0.13.6 pulls `tower-http` 0.7. This crate does not call
+/// `tower-http`. Redirects stay `Policy::none`. Compression and gRPC
+/// classify breaking changes in 0.7 do not have call sites here.
+#[test]
+fn cargo_lock_pins_reviewed_reqwest() {
+    let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+    let reqwest = lock_package_version(lock, "reqwest");
+    assert!(
+        semver3(reqwest) >= (0, 13, 6),
+        "Cargo.lock reqwest must be 0.13.6 or newer, got {reqwest}"
+    );
+    let tower_http = lock_package_version(lock, "tower-http");
+    let (major, minor, _) = semver3(tower_http);
+    assert_eq!(
+        (major, minor),
+        (0, 7),
+        "Cargo.lock tower-http must be the reviewed 0.7 line, got {tower_http}"
+    );
+}
+
+fn lock_package_version<'a>(lock: &'a str, name: &str) -> &'a str {
+    let header = format!("name = \"{name}\"");
+    let mut lines = lock.lines();
+    while let Some(line) = lines.next() {
+        if line != header {
+            continue;
+        }
+        let version = lines
+            .next()
+            .unwrap_or_else(|| panic!("{name} version line"));
+        return version
+            .strip_prefix("version = \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("{name} quoted version, got {version}"));
+    }
+    panic!("Cargo.lock missing package {name}");
+}
+
+fn semver3(version: &str) -> (u32, u32, u32) {
+    let mut parts = version.split('.');
+    let major = parts
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("major in {version}"));
+    let minor = parts
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("minor in {version}"));
+    let patch = parts
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("patch in {version}"));
+    (major, minor, patch)
+}
