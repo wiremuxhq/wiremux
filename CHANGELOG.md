@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.9](https://github.com/wiremuxhq/wiremux/compare/v0.12.8...v0.12.9) (2026-12-29)
+
+
+### Bug Fixes
+
+* omit Grok effort none and reject multi-agent Chat ids ([#893](https://github.com/wiremuxhq/wiremux/issues/893)) ([05e54db](https://github.com/wiremuxhq/wiremux/commit/05e54db9dc619b551ee9b098a1c2520a0438b8d0))
+* reject an empty error object that has no leaf ([#891](https://github.com/wiremuxhq/wiremux/issues/891)) ([391b2ca](https://github.com/wiremuxhq/wiremux/commit/391b2ca104ac83cb23d42f394739a790727c22f1)), refs [#888](https://github.com/wiremuxhq/wiremux/issues/888)
+
 ## [0.12.8](https://github.com/wiremuxhq/wiremux/compare/v0.12.7...v0.12.8) (2026-12-28)
 
 
