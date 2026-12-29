@@ -129,6 +129,15 @@ pub fn login_plan(profile: &ResolvedProfile) -> LoginPlan {
         };
     }
     let Some(oauth) = profile.oauth.as_ref() else {
+        if !profile.access_env.is_empty() {
+            return LoginPlan::NotReady {
+                reason: format!(
+                    "auth login does not apply to profile `{}` (token comes from access_env {})",
+                    profile.id,
+                    profile.access_env.join(", ")
+                ),
+            };
+        }
         return LoginPlan::NotReady {
             reason: format!(
                 "auth login needs an [oauth] table on profile `{}` ({})",
@@ -150,11 +159,17 @@ pub fn login_plan(profile: &ResolvedProfile) -> LoginPlan {
             ),
         },
         Login::None => {
-            let mut reason = String::from(
-                "oauth.login is none (set pkce or device; shipped openai-codex-oauth stays none until an overlay sets login)",
+            if profile.id == "openai-codex-oauth" {
+                return LoginPlan::NotReady {
+                    reason: "auth login does not apply to `openai-codex-oauth` until Wiremux publishes a client id. Use `openai-codex` for an API key. Do not set a product client id.".into(),
+                };
+            }
+            let mut reason = format!(
+                "oauth.login is none on profile `{}` (set pkce or device to start a flow)",
+                profile.id
             );
             if client_id.is_empty() {
-                reason.push_str(" and client_id is empty (set a wiremux client id)");
+                reason.push_str(". client_id is empty");
             }
             LoginPlan::NotReady { reason }
         }
@@ -831,10 +846,45 @@ mod tests {
         let profile = shipped("openai-codex-oauth");
         match login_plan(&profile) {
             LoginPlan::NotReady { reason } => {
-                assert_login_none_names_field_and_values(&reason);
                 assert!(
-                    reason.contains("client_id"),
-                    "openai login plan must keep the empty-client_id hint, got {reason}"
+                    !reason.contains("set a wiremux client id"),
+                    "must not ask for a product client id, got {reason}"
+                );
+            }
+            other => panic!("expected not-ready, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn login_plan_openai_names_access_env() {
+        let profile = shipped("openai");
+        match login_plan(&profile) {
+            LoginPlan::NotReady { reason } => {
+                assert!(
+                    reason.contains("OPENAI_API_KEY"),
+                    "api-key login must name OPENAI_API_KEY, got {reason}"
+                );
+                assert!(
+                    !reason.contains("needs an [oauth] table"),
+                    "api-key login must not ask for an oauth table, got {reason}"
+                );
+            }
+            other => panic!("expected not-ready, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn login_plan_codex_oauth_points_at_api_key_profile() {
+        let profile = shipped("openai-codex-oauth");
+        match login_plan(&profile) {
+            LoginPlan::NotReady { reason } => {
+                assert!(
+                    reason.contains("`openai-codex`"),
+                    "must point at the API-key profile, got {reason}"
+                );
+                assert!(
+                    !reason.contains("set a wiremux client id"),
+                    "must not ask for a product client id, got {reason}"
                 );
             }
             other => panic!("expected not-ready, got {other:?}"),
@@ -856,33 +906,79 @@ login = "none"
         .expect("parse");
         match login_plan(&profile) {
             LoginPlan::NotReady { reason } => {
-                assert_login_none_names_field_and_values(&reason);
+                assert!(
+                    reason.contains("oauth.login") && reason.contains("`x`"),
+                    "login=none must name the field and this profile, got {reason}"
+                );
+                assert!(
+                    reason.contains("pkce") && reason.contains("device"),
+                    "login=none must list pkce and device, got {reason}"
+                );
+                assert!(
+                    !reason.contains("openai-codex-oauth"),
+                    "a custom profile must not mention the shipped codex id, got {reason}"
+                );
                 assert!(
                     !reason.contains("client_id is empty"),
-                    "set client_id must not keep the empty-client_id hint, got {reason}"
+                    "a set client_id must not say the id is empty, got {reason}"
                 );
             }
             other => panic!("expected not-ready, got {other:?}"),
         }
     }
 
-    fn assert_login_none_names_field_and_values(reason: &str) {
-        assert!(
-            reason.contains("oauth.login"),
-            "login=none must name oauth.login, got {reason}"
-        );
-        assert!(
-            reason.contains("pkce") && reason.contains("device"),
-            "login=none must list pkce and device, got {reason}"
-        );
-        assert!(
-            reason.contains("openai-codex-oauth"),
-            "must say shipped openai-codex-oauth stays none, got {reason}"
-        );
-        assert!(
-            reason.contains("overlay"),
-            "must say overlay sets login, got {reason}"
-        );
+    #[test]
+    fn login_plan_shipped_profiles_name_a_credential_they_have() {
+        for id in wiremux_auth::shipped_profile_ids() {
+            let profile = shipped(id);
+            match login_plan(&profile) {
+                LoginPlan::SetupToken { hint } => {
+                    assert!(
+                        !hint.trim().is_empty(),
+                        "{id} setup-token must print a hint"
+                    );
+                }
+                LoginPlan::Pkce | LoginPlan::Device => {
+                    let oauth = profile.oauth.as_ref().unwrap_or_else(|| {
+                        panic!("{id} pkce/device login must have an [oauth] table")
+                    });
+                    assert!(
+                        oauth
+                            .client_id
+                            .as_deref()
+                            .is_some_and(|client_id| !client_id.is_empty()),
+                        "{id} ready login must have a client id"
+                    );
+                }
+                LoginPlan::NotReady { reason } => {
+                    assert!(
+                        !reason.contains("set a wiremux client id"),
+                        "{id}: {reason}"
+                    );
+                    if matches!(profile.http.auth_scheme, Some(AuthScheme::None)) {
+                        assert!(
+                            reason.contains("does not apply")
+                                && reason.contains("auth_scheme is none"),
+                            "{id}: {reason}"
+                        );
+                        continue;
+                    }
+                    if profile.oauth.is_none() && !profile.access_env.is_empty() {
+                        assert!(!reason.contains("needs an [oauth] table"), "{id}: {reason}");
+                        for env in &profile.access_env {
+                            assert!(
+                                reason.contains(env.as_str()),
+                                "{id} must name {env}: {reason}"
+                            );
+                        }
+                        continue;
+                    }
+                    if *id == "openai-codex-oauth" {
+                        assert!(reason.contains("`openai-codex`"), "{id}: {reason}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
