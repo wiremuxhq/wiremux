@@ -2548,7 +2548,7 @@ login = "none"
         let err = provider_from_oauth(&oauth).expect_err("ambiguous issuer");
         let msg = err.to_string();
         assert!(
-            msg.contains("client_id") && msg.contains("2"),
+            msg.contains("oauth.client_id") && msg.contains("2 issuer entries"),
             "ambiguous issuer must name client_id, got {msg}"
         );
         assert!(
