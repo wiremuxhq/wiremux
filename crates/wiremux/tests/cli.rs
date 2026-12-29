@@ -87,6 +87,36 @@ fn profile_validate_directory_says_directory() {
 }
 
 #[test]
+fn profile_validate_refuses_api_key() {
+    let dir = unique_scratch();
+    let path = write_profile(
+        &dir,
+        "pasted.toml",
+        r#"
+schema_version = 1
+id = "pasted"
+api_key = "sk-live-secret-value"
+"#,
+    );
+    let (_home, mut cmd) = isolated_home();
+    let out = cmd
+        .args(["profile", "validate", path.to_str().expect("utf8")])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("unknown key `api_key`"),
+        "validate must refuse a pasted api_key, got: {err}"
+    );
+    assert!(
+        !err.contains("sk-live-secret-value"),
+        "validate must not print the secret, got: {err}"
+    );
+}
+
+#[test]
 fn profile_validate_refuses_code_exec() {
     let dir = unique_scratch();
     let path = write_profile(
