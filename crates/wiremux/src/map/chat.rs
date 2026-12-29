@@ -502,6 +502,12 @@ pub(super) fn encode(
     tools: &[PreparedTool],
     report: &mut LossReport,
 ) -> Result<Value, MapError> {
+    if super::matrix::chat_completions_rejected(&ir.model) {
+        return Err(MapError::hard(
+            "model",
+            "chat completions reject this model",
+        ));
+    }
     super::reject_blank_tool_ids(ir)?;
     super::reject_blank_tool_names(ir)?;
     super::refuse_tool_error_without_slot(ir, Wire::ChatCompletions)?;
@@ -1577,7 +1583,15 @@ fn encode_sampling(ir: &IrRequest, body: &mut Value, report: &mut LossReport) {
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        body["reasoning_effort"] = json!(effort);
+        if effort.trim() == "none" && super::matrix::omits_reasoning_effort_none(&ir.model) {
+            report.record(
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                super::matrix::MODEL_REJECTS_REASONING_EFFORT_NONE,
+            );
+        } else {
+            body["reasoning_effort"] = json!(effort);
+        }
     }
     if s.max_reasoning_tokens.is_some() {
         report.record("sampling.max_reasoning_tokens", LossAction::Drop, "no slot");

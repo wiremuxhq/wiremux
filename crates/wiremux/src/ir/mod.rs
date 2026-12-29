@@ -108,11 +108,15 @@ pub struct IrSampling {
     /// Chat omits stop for o3 and o4-mini, including a `-` immediately
     /// before that id on the leaf. `o3-mini` still sends stop, including
     /// `sxs-o3-mini`. Chat also omits stop, presence_penalty, and
-    /// frequency_penalty for grok-4.7, grok-4.6, grok-4.5, grok-4.3, and
-    /// grok-4.20-multi-agent. Each set field is its own loss line:
+    /// frequency_penalty for grok-4.7, grok-4.6, grok-4.5, and grok-4.3.
+    /// Each set field is its own loss line:
     /// `model rejects stop`, `model rejects presence_penalty`, or
     /// `model rejects frequency_penalty`. `grok-4.70` is not grok-4.7.
-    /// Responses still has no stop slot.
+    /// Chat encode of grok-4.20-multi-agent returns an error that names
+    /// chat completions and does not emit a body. The match is that
+    /// row's hyphen family, so `grok-4.20-multi-agent-0309` matches and
+    /// `grok-4.20-multi-agent0` does not. Responses still encodes that
+    /// id. Responses still has no stop slot.
     pub stop: Vec<String>,
     pub tool_choice: IrToolChoice,
     pub parallel_tool_calls: Option<bool>,
@@ -162,7 +166,15 @@ pub struct IrSampling {
     /// `x-high` degrades to `xhigh`). Messages Opus 4.6 and Sonnet 4.6
     /// write `max` when the trimmed effort is `xhigh` and record
     /// `model rejects effort xhigh`. Other Messages ids write `xhigh`
-    /// unchanged.
+    /// unchanged. Chat Completions and Responses omit a trimmed effort
+    /// of `none` for grok-4.7, grok-4.6, and grok-4.5. The id match is
+    /// the Grok stop row, so `grok-4.5-internal` matches `grok-4.5` and
+    /// `grok-4.50` does not. The loss detail is
+    /// `model rejects reasoning effort none`. `low`, `medium`, `high`,
+    /// and `xhigh` stay as written. Chat temperature stays. `grok-4.3`
+    /// still sends `none`. `grok-4.30` is not grok-4.3.
+    /// Responses still sends `none` for grok-4.20-multi-agent. Chat
+    /// encode of that id returns an error instead of a body.
     pub reasoning_effort: Option<String>,
     /// Host cap on reasoning tokens.
     ///
