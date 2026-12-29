@@ -280,6 +280,29 @@ fn host_is_loopback(host: &str) -> bool {
     name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
 }
 
+/// Browser `Origin` is `scheme://host[:port]` with no path. Loopback
+/// origins are same-site to this listener. `null`, `file:`, and a
+/// foreign host stay forbidden.
+fn origin_is_loopback(origin: &str) -> bool {
+    let origin = origin.trim();
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    if rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('\\')
+        || rest.contains('@')
+        || rest.contains('?')
+        || rest.contains('#')
+    {
+        return false;
+    }
+    host_is_loopback(rest)
+}
+
 fn is_json_content_type(value: &str) -> bool {
     value
         .split(';')
@@ -325,8 +348,11 @@ fn request_guard(req: &Request<Incoming>, post: bool) -> Option<Response<ProxyBo
     if !host_is_loopback(host) {
         return Some(text(StatusCode::FORBIDDEN, "forbidden host\n"));
     }
-    if req.headers().contains_key(hyper::header::ORIGIN) {
-        return Some(text(StatusCode::FORBIDDEN, "forbidden origin\n"));
+    if let Some(origin) = req.headers().get(hyper::header::ORIGIN) {
+        let origin = origin.to_str().unwrap_or("");
+        if !origin_is_loopback(origin) {
+            return Some(text(StatusCode::FORBIDDEN, "forbidden origin\n"));
+        }
     }
     if let Some(site) = req
         .headers()
@@ -2375,8 +2401,9 @@ mod tests {
         CountRoute, CountUrlError, chat_complete_vendor_failure, converse_complete_vendor_failure,
         count_body_hides_vendor_error, count_dialect_rejection, count_model, count_route,
         count_upstream_url, gemini_complete_vendor_failure, host_is_loopback, is_json_content_type,
-        messages_complete_vendor_failure, read_capped_body, responses_complete_vendor_failure,
-        rewrite_count_body_model, same_wire_success_is_json, same_wire_success_rejection,
+        messages_complete_vendor_failure, origin_is_loopback, read_capped_body,
+        responses_complete_vendor_failure, rewrite_count_body_model, same_wire_success_is_json,
+        same_wire_success_rejection,
     };
     use crate::Wire;
 
@@ -3148,6 +3175,39 @@ anthropic-beta = "context-1m-2025-08-07"
             "127.0.0.1:80:80",
         ] {
             assert!(!host_is_loopback(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn loopback_origins_accepted() {
+        for origin in [
+            "http://127.0.0.1",
+            "http://127.0.0.1:18789",
+            "https://127.0.0.1:443",
+            "http://localhost",
+            "http://LOCALHOST:9",
+            "http://[::1]",
+            "http://[::1]:8080",
+        ] {
+            assert!(origin_is_loopback(origin), "{origin}");
+        }
+    }
+
+    #[test]
+    fn non_loopback_origins_rejected() {
+        for origin in [
+            "",
+            "null",
+            "https://evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://127.0.0.1/",
+            "file://127.0.0.1",
+            "127.0.0.1",
+            "http://user@127.0.0.1",
+            "http://127.0.0.1?q=1",
+            "http://127.0.0.1#frag",
+        ] {
+            assert!(!origin_is_loopback(origin), "{origin}");
         }
     }
 

@@ -77,7 +77,8 @@ is HTTP 502.
 
 The listener refuses non-loopback binds. Do not put this binary on
 a public interface. Host CSRF checks apply to `Host` / `Origin` on
-that loopback listener.
+that loopback listener. A page on this same loopback origin may
+POST. A page on another site is HTTP 403.
 
 On a same-wire Chat Completions proxy, a generation HTTP 200 whose
 body is only a vendor error is HTTP 400 with that JSON. When the
