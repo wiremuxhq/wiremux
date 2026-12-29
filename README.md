@@ -162,7 +162,7 @@ wiremux auth status openai
 | --- | --- |
 | No profile id (`--profile` or the positional argument) | Exits 1 |
 | Profile `login` field | The command follows that field |
-| `openai-codex-oauth` | Exits 2. Shipped `login` is `none` until a public Wiremux client id exists. Set `pkce` or `device`, and a client id. |
+| `openai-codex-oauth` | Exits 2. Login stays off until Wiremux publishes a client id. Use `openai-codex` for an API key. Do not set a product client id. |
 | `login = "setup-token"` (shipped Anthropic) | Prints `setup_token_hint` and exits 2 |
 
 `wiremux profile ingest` writes user-dir profiles from

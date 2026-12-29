@@ -333,7 +333,7 @@ fn auth_login_blank_setup_token_hint_prints_fallback_and_exits_2() {
 }
 
 #[test]
-fn auth_login_openai_exits_2_until_client_id() {
+fn auth_login_codex_oauth_points_at_api_key_profile() {
     let (_home, mut cmd) = isolated_home();
     let out = cmd
         .args(["auth", "login", "--profile", "openai-codex-oauth"])
@@ -346,12 +346,35 @@ fn auth_login_openai_exits_2_until_client_id() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        text.contains("oauth.login") && text.contains("pkce") && text.contains("device"),
-        "expected oauth.login with pkce/device, got: {text}"
+        text.contains("`openai-codex`"),
+        "expected pointer at openai-codex, got: {text}"
     );
     assert!(
-        text.to_ascii_lowercase().contains("client_id"),
-        "expected client_id not-ready reason, got: {text}"
+        !text.contains("set a wiremux client id"),
+        "must not ask for a product client id, got: {text}"
+    );
+}
+
+#[test]
+fn auth_login_openai_names_access_env() {
+    let (_home, mut cmd) = isolated_home();
+    let out = cmd
+        .args(["auth", "login", "--profile", "openai"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(2), "{:?}", out);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains("OPENAI_API_KEY"),
+        "expected OPENAI_API_KEY, got: {text}"
+    );
+    assert!(
+        !text.contains("needs an [oauth] table"),
+        "must not ask for an oauth table, got: {text}"
     );
 }
 
