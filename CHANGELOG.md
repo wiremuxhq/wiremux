@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.10](https://github.com/wiremuxhq/wiremux/compare/v0.12.9...v0.12.10) (2026-12-29)
+
+
+### Bug Fixes
+
+* allow same-loopback Origin on the proxy CSRF guard ([#903](https://github.com/wiremuxhq/wiremux/issues/903)) ([a375014](https://github.com/wiremuxhq/wiremux/commit/a375014140eeac868cd0d56ec6e32c318483b294))
+* keep vendor context keys and name profile credentials ([#896](https://github.com/wiremuxhq/wiremux/issues/896)) ([961c34e](https://github.com/wiremuxhq/wiremux/commit/961c34eba9a9359662b7c87fa3f82a52ba01ce0e))
+* name header env credentials on auth login ([#900](https://github.com/wiremuxhq/wiremux/issues/900)) ([e0ff39b](https://github.com/wiremuxhq/wiremux/commit/e0ff39b059ebba8baf6dff067cbd02ab86c346df))
+
 ## [0.12.9](https://github.com/wiremuxhq/wiremux/compare/v0.12.8...v0.12.9) (2026-12-29)
 
 
