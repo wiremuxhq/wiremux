@@ -2177,8 +2177,8 @@ fn gemini_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String> {
     if let Some(detail) = gemini_block_detail(&value) {
         return Some(detail);
     }
-    if value.get("error").is_some_and(serde_json::Value::is_object) {
-        return Some("vendor error".to_string());
+    if let Some(err) = value.get("error").filter(|item| item.is_object()) {
+        return Some(crate::completion::bare_object_detail(err));
     }
     None
 }
@@ -2208,11 +2208,7 @@ fn chat_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String> {
     if crate::completion::json_has_completion(&value) {
         return None;
     }
-    if let Some(text) = crate::completion::json_string_error(&value) {
-        return Some(text.to_string());
-    }
-    let err = value.get("error").filter(|item| item.is_object())?;
-    Some(vendor_error_detail(err).unwrap_or_else(|| "vendor error".to_string()))
+    crate::completion::bare_error_detail(&value)
 }
 
 fn messages_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String> {
@@ -2235,7 +2231,7 @@ fn messages_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String>
     let Some(err) = err else {
         return Some("messages error".to_string());
     };
-    Some(vendor_error_detail(err).unwrap_or_else(|| "vendor error".to_string()))
+    Some(crate::completion::bare_object_detail(err))
 }
 
 fn vendor_error_detail(err: &serde_json::Value) -> Option<String> {
@@ -2247,15 +2243,24 @@ fn responses_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String
         return None;
     }
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let wrapped = value.get("type").and_then(serde_json::Value::as_str) == Some("response.failed");
-    let response = if wrapped {
-        value
-            .get("response")
-            .filter(|inner| inner.is_object())
-            .unwrap_or(&value)
-    } else {
-        &value
-    };
+    if let Some(detail) = responses_object_vendor_failure(&value) {
+        return Some(detail);
+    }
+    let real_outer = value
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .is_some()
+        || value.get("object").and_then(serde_json::Value::as_str) == Some("response");
+    if real_outer {
+        return None;
+    }
+    value
+        .get("response")
+        .filter(|inner| inner.is_object())
+        .and_then(responses_object_vendor_failure)
+}
+
+fn responses_object_vendor_failure(response: &serde_json::Value) -> Option<String> {
     if crate::stream::responses_has_visible_output(response) {
         return None;
     }
@@ -2263,26 +2268,32 @@ fn responses_complete_vendor_failure(target: Wire, body: &[u8]) -> Option<String
         return Some(text.to_string());
     }
     if let Some(err) = response.get("error").filter(|item| item.is_object())
-        && let Some(detail) = vendor_error_detail(err)
+        && let Some(detail) = crate::completion::error_object_detail(err)
     {
         return Some(detail);
     }
     let status = response.get("status").and_then(serde_json::Value::as_str);
-    if status != Some("failed") {
-        return None;
+    let real_response = status.is_some()
+        || response.get("object").and_then(serde_json::Value::as_str) == Some("response");
+    if real_response {
+        if status != Some("failed") {
+            return None;
+        }
+        // Non-array, non-null output stays on the decode path.
+        if response
+            .get("output")
+            .is_some_and(|output| !output.is_array() && !output.is_null())
+        {
+            return None;
+        }
+        // First object wins. An empty `error` shadows a printable `last_error`.
+        let err = ["error", "last_error"]
+            .iter()
+            .find_map(|key| response.get(*key).filter(|item| item.is_object()))?;
+        return vendor_error_detail(err);
     }
-    // A non-array `output` stays on the decode path. An array with no
-    // leaf already failed the check above, so `last_error` still applies.
-    if response
-        .get("output")
-        .is_some_and(|output| !output.is_array() && !output.is_null())
-    {
-        return None;
-    }
-    let err = ["error", "last_error"]
-        .iter()
-        .find_map(|key| response.get(*key).filter(|item| item.is_object()))?;
-    vendor_error_detail(err)
+    let err = response.get("error").filter(|item| item.is_object())?;
+    Some(crate::completion::bare_object_detail(err))
 }
 
 /// Same-wire passthrough would forward `response.failed` unchanged.
@@ -2464,6 +2475,53 @@ mod tests {
             )
             .is_none(),
             "visible text stays a completion"
+        );
+    }
+
+    #[test]
+    fn responses_bare_error_object_is_vendor_error() {
+        for body in [
+            br#"{"error":{}}"#.as_slice(),
+            br#"{"error":{"type":"error"}}"#.as_slice(),
+            br#"{"id":"resp_1","error":{}}"#,
+            br#"{"type":"response.failed","error":{}}"#,
+            br#"{"type":"response.completed","response":{"id":"resp_1","error":{}}}"#,
+        ] {
+            assert_eq!(
+                responses_complete_vendor_failure(Wire::Responses, body).as_deref(),
+                Some("vendor error"),
+                "{body:?}"
+            );
+        }
+        assert_eq!(
+            responses_complete_vendor_failure(
+                Wire::Responses,
+                br#"{"type":"response.completed","response":{"error":{"code":"server_error","message":"overloaded"}}}"#,
+            )
+            .as_deref(),
+            Some("server_error: overloaded")
+        );
+        for body in [
+            br#"{"status":"failed","error":{},"output":[]}"#.as_slice(),
+            br#"{"status":"failed","error":{},"last_error":{"message":"please wait"},"output":[]}"#,
+            br#"{"id":"resp_1","object":"response","error":{}}"#,
+            br#"{"id":"resp_1","object":"response","error":{},"response":{"error":{"message":"overloaded"}}}"#,
+            br#"{"status":"completed","error":{}}"#,
+            br#"{"status":"completed","response":{"error":{}}}"#,
+            br#"{"type":"response.failed","response":{"status":"failed","error":{}}}"#,
+        ] {
+            assert!(
+                responses_complete_vendor_failure(Wire::Responses, body).is_none(),
+                "{body:?}"
+            );
+        }
+        assert_eq!(
+            responses_complete_vendor_failure(
+                Wire::Responses,
+                br#"{"status":"failed","last_error":{"code":"rate_limit_exceeded","message":"please wait"}}"#,
+            )
+            .as_deref(),
+            Some("rate_limit_exceeded: please wait")
         );
     }
 

@@ -409,7 +409,13 @@ a name, or arguments still wins, on `decode_response` and on
 error text. A choice or candidate that already has that payload stays
 a completion. Messages `{"error":{"message":"..."}}` with no `type`
 and no content blocks is the same kind of error. Content blocks still
-win.
+win. On an allowlisted Chat chunk, `decode_stream_events` returns that
+same vendor error for an empty Chat `error` object, including one whose
+only type is `error`, and including when `id` and `created` are set. An
+unknown event name stays on `stream_unknown_policy`. `finish_reason`,
+`usage`, `service_tier`, `system_fingerprint`, `metadata`, and
+`moderation` do not hide it. `decode_stream_event` returns the same
+error. Locked by `chat_stream_empty_error_object_is_vendor_error`.
 
 A Converse HTTP 200 JSON exception (`__type` and `message`) is
 `ClientError::Vendor` with status 200 on `send` and on `stream`,

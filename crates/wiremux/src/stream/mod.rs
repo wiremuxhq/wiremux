@@ -138,7 +138,12 @@ impl UpstreamFrames {
 /// and an `error` object or string, is [`MapError::Invalid`]. The detail
 /// is the vendor code and message (`server_error: overloaded`). `code`
 /// wins over `type`. `id`, `created`, and `finish_reason` do not count
-/// as visible.
+/// as visible. On an allowlisted Chat chunk, an empty `error` object,
+/// or an object whose only type is `error`, is `vendor error` from this
+/// function and from [`decode_stream_events`]. `usage`, `service_tier`,
+/// `system_fingerprint`, `metadata`, and `moderation` do not hide it.
+/// An unknown event name stays on `stream_unknown_policy`. Locked by
+/// `chat_stream_empty_error_object_is_vendor_error`.
 ///
 /// A Responses gateway `error` with no event name is the same
 /// [`MapError::Invalid`] (`server_error: model catalog unavailable`,
@@ -304,7 +309,11 @@ impl GeminiCallCursor {
 ///
 /// A Chat `error` on a chunk with no visible delta is
 /// [`MapError::Invalid`], not an empty vec. `id` and `created` do not
-/// hide that error. Visible text, a refusal, or a tool call stays `Ok`.
+/// hide that error. On an allowlisted Chat chunk, an empty `error`
+/// object is that error too. [`decode_stream_event`] returns the same
+/// error. `metadata` and `moderation` do not hide it. Locked by
+/// `chat_stream_empty_error_object_is_vendor_error`. Visible text, a
+/// refusal, or a tool call stays `Ok`.
 /// An event name that is not in `stream_events` still follows
 /// `stream_unknown_policy`.
 ///
@@ -1820,7 +1829,15 @@ pub(crate) fn sse_wrapped_error_message(data: &str) -> Option<String> {
     match (code, message) {
         (Some(code), Some(message)) => Some(format!("{code}: {message}")),
         (None, Some(message)) => Some(message.to_string()),
-        _ => Some(data.to_string()),
+        (Some(_code), None) => Some(data.to_string()),
+        (None, None)
+            if ["code", "type", "status"]
+                .iter()
+                .any(|key| error.get(*key).is_some_and(Value::is_number)) =>
+        {
+            Some(data.to_string())
+        }
+        (None, None) => Some(crate::completion::bare_object_detail(error)),
     }
 }
 
@@ -2301,6 +2318,513 @@ base_url = "http://127.0.0.1"
         )
         .expect("empty delta without an error is a no-op");
         assert!(quiet.is_empty(), "{quiet:?}");
+    }
+
+    fn assert_both_display(
+        wire: Wire,
+        event: Option<&str>,
+        body: &str,
+        profile: &ResolvedProfile,
+        display: &str,
+    ) {
+        let raw = frame(event, body);
+        let plural = decode_stream_events(wire, &raw, profile).expect_err(body);
+        let singular = decode_stream_event(wire, &raw, profile).expect_err(body);
+        assert_eq!(plural.to_string(), display, "plural {event:?} {body}");
+        assert_eq!(singular.to_string(), display, "singular {event:?} {body}");
+        assert!(
+            matches!(plural, MapError::Invalid(_)) || matches!(plural, MapError::HardError { .. }),
+            "{plural}"
+        );
+    }
+
+    #[test]
+    fn chat_stream_empty_error_object_is_vendor_error() {
+        let chat = profile();
+        let responses = responses_profile();
+        let gemini = gemini_profile();
+        let converse = converse_profile();
+
+        let chat_shells = [
+            r#"{"error":{}}"#,
+            r#"{"error":{"type":"error"}}"#,
+            r#"{"id":"chatcmpl","created":1,"error":{}}"#,
+            r#"{"choices":[],"error":{}}"#,
+            r#"{"choices":[{"index":0,"delta":{}}],"error":{}}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"error":{}}"#,
+            r#"{"usage":{"prompt_tokens":1,"completion_tokens":0,"total_tokens":1},"error":{}}"#,
+            r#"{"service_tier":"default","error":{}}"#,
+            r#"{"system_fingerprint":"fp_1","error":{}}"#,
+            r#"{"metadata":{"a":"b"},"error":{}}"#,
+            r#"{"moderation":{"input":{"flagged":false}},"error":{}}"#,
+            r#"{"id":"chatcmpl","created":1,"service_tier":"default","system_fingerprint":"fp_1","error":{"type":"error"}}"#,
+            r#"{"choices":[{"delta":{"content":""}}],"error":{}}"#,
+            r#"{"choices":[{"message":{"content":[{"type":"image_url"}]}}],"error":{}}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{}]}}],"error":{}}"#,
+            r#"{"type":"error","error":{}}"#,
+        ];
+        for body in chat_shells {
+            assert_both_display(Wire::ChatCompletions, None, body, &chat, "vendor error");
+            let err =
+                decode_response(Wire::ChatCompletions, body.as_bytes(), &chat).expect_err(body);
+            assert_eq!(err.to_string(), "vendor error", "{body}");
+        }
+
+        assert_both_display(
+            Wire::ChatCompletions,
+            None,
+            r#"{"error":{"message":"overloaded","type":"server_error"}}"#,
+            &chat,
+            "server_error: overloaded",
+        );
+        assert_both_display(
+            Wire::ChatCompletions,
+            None,
+            r#"{"error":{"code":503}}"#,
+            &chat,
+            "503",
+        );
+        assert_both_display(
+            Wire::ChatCompletions,
+            None,
+            r#"{"error":{"type":"server_error"}}"#,
+            &chat,
+            "server_error",
+        );
+        assert_both_display(
+            Wire::ChatCompletions,
+            None,
+            r#"{"error":{"code":"model_not_found"}}"#,
+            &chat,
+            "model_not_found",
+        );
+
+        let text = decode_stream_events(
+            Wire::ChatCompletions,
+            &frame(
+                None,
+                r#"{"choices":[{"delta":{"content":"Hi"}}],"error":{}}"#,
+            ),
+            &chat,
+        )
+        .expect("visible text stays");
+        assert!(
+            text.iter()
+                .any(|ev| matches!(ev, IrStreamEvent::TextDelta { text } if text == "Hi")),
+            "{text:?}"
+        );
+        let calls = decode_stream_events(
+            Wire::ChatCompletions,
+            &frame(
+                None,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":""}}]}}],"error":{}}"#,
+            ),
+            &chat,
+        )
+        .expect("tool call stays");
+        assert!(
+            calls.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::ToolCallStart { id, name, .. } if id == "call_1" && name == "lookup"
+            )),
+            "{calls:?}"
+        );
+        let audio = decode_stream_events(
+            Wire::ChatCompletions,
+            &frame(
+                None,
+                r#"{"choices":[{"delta":{"audio":{"data":"AAA"}}}],"error":{}}"#,
+            ),
+            &chat,
+        )
+        .expect("audio stays");
+        assert!(
+            audio
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::AudioDelta { data, .. } if data == "AAA")),
+            "{audio:?}"
+        );
+        decode_stream_events(
+            Wire::ChatCompletions,
+            &frame(
+                None,
+                r#"{"choices":[{"message":{"role":"assistant","content":"Hi"}}],"error":{}}"#,
+            ),
+            &chat,
+        )
+        .expect("a message leaf is not a vendor error");
+        decode_stream_events(
+            Wire::ChatCompletions,
+            &frame(None, r#"{"type":"error"}"#),
+            &chat,
+        )
+        .expect("a type name with no error object is not a Chat error");
+
+        let unknown = decode_stream_events(
+            Wire::ChatCompletions,
+            &frame(Some("error"), r#"{"error":{}}"#),
+            &chat,
+        )
+        .expect_err("unknown event name stays on stream policy");
+        assert!(
+            matches!(unknown, MapError::HardError { ref path, .. } if path == "error"),
+            "{unknown}"
+        );
+
+        let chat_events = [
+            None,
+            Some("response.created"),
+            Some("response.completed"),
+            Some("response.failed"),
+            Some("error"),
+        ];
+        for event in chat_events {
+            for body in [r#"{"error":{}}"#, r#"{"error":{"type":"error"}}"#] {
+                assert_both_display(Wire::Responses, event, body, &responses, "vendor error");
+            }
+        }
+        let failed = decode_stream_events(
+            Wire::Responses,
+            &frame(
+                Some("response.failed"),
+                r#"{"type":"response.failed","response":{"status":"failed","error":{}}}"#,
+            ),
+            &responses,
+        )
+        .expect("empty failed status stays a finish");
+        assert!(
+            failed.iter().any(
+                |ev| matches!(ev, IrStreamEvent::FinishReason { reason, .. } if reason == "failed")
+            ),
+            "{failed:?}"
+        );
+        let failed_one = decode_stream_event(
+            Wire::Responses,
+            &frame(
+                Some("response.failed"),
+                r#"{"type":"response.failed","response":{"status":"failed","error":{}}}"#,
+            ),
+            &responses,
+        )
+        .expect("singular finish")
+        .expect("finish event");
+        assert!(
+            matches!(failed_one, IrStreamEvent::FinishReason { ref reason, .. } if reason == "failed"),
+            "{failed_one:?}"
+        );
+
+        let text_leaf =
+            decode_response(Wire::Responses, br#"{"text":"Hi","error":{}}"#, &responses)
+                .expect("text leaf stays");
+        assert!(
+            text_leaf.iter().any(|ev| matches!(ev, IrStreamEvent::Done)),
+            "{text_leaf:?}"
+        );
+        let completed_all = decode_stream_events(
+            Wire::Responses,
+            &frame(Some("response.completed"), r#"{"text":"Hi","error":{}}"#),
+            &responses,
+        )
+        .expect("completed text");
+        assert!(
+            completed_all
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::Done)),
+            "{completed_all:?}"
+        );
+        let completed = decode_stream_event(
+            Wire::Responses,
+            &frame(Some("response.completed"), r#"{"text":"Hi","error":{}}"#),
+            &responses,
+        )
+        .expect("singular completed");
+        assert!(
+            matches!(completed, Some(IrStreamEvent::Done)),
+            "{completed:?}"
+        );
+        let frameless = decode_stream_events(
+            Wire::Responses,
+            &frame(None, r#"{"text":"Hi","error":{}}"#),
+            &responses,
+        )
+        .expect_err("frameless text is an unknown chunk");
+        assert!(
+            matches!(frameless, MapError::HardError { .. }),
+            "{frameless}"
+        );
+
+        let shell = decode_stream_events(
+            Wire::Responses,
+            &frame(
+                Some("response.completed"),
+                r#"{"error":{},"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}]}}"#,
+            ),
+            &responses,
+        )
+        .expect("output shell");
+        assert_eq!(shell.len(), 1, "{shell:?}");
+        assert!(matches!(shell[0], IrStreamEvent::Done), "{shell:?}");
+        let shell_one = decode_stream_event(
+            Wire::Responses,
+            &frame(
+                Some("response.completed"),
+                r#"{"error":{},"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}]}}"#,
+            ),
+            &responses,
+        )
+        .expect("singular output shell")
+        .expect("done");
+        assert!(matches!(shell_one, IrStreamEvent::Done), "{shell_one:?}");
+        let shell_failed = decode_stream_events(
+            Wire::Responses,
+            &frame(
+                Some("response.failed"),
+                r#"{"error":{},"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}]}}"#,
+            ),
+            &responses,
+        )
+        .expect("failed output shell");
+        assert!(
+            shell_failed.iter().any(
+                |ev| matches!(ev, IrStreamEvent::FinishReason { reason, .. } if reason == "failed")
+            ),
+            "{shell_failed:?}"
+        );
+        let spliced = decode_response(
+            Wire::Responses,
+            br#"{"error":{},"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}]}}"#,
+            &responses,
+        )
+        .expect("complete splices the text");
+        let hi = spliced
+            .iter()
+            .position(|ev| matches!(ev, IrStreamEvent::TextDelta { text } if text == "Hi"));
+        let done = spliced
+            .iter()
+            .position(|ev| matches!(ev, IrStreamEvent::Done));
+        assert!(hi.is_some() && done.is_some() && hi < done, "{spliced:?}");
+
+        let shadowed = decode_response(
+            Wire::Responses,
+            br#"{"status":"failed","error":{},"last_error":{"message":"please wait"},"output":[]}"#,
+            &responses,
+        )
+        .expect_err("last_error still wins on decode");
+        assert_eq!(shadowed.to_string(), "please wait");
+        let last_only = decode_stream_events(
+            Wire::Responses,
+            &frame(
+                None,
+                r#"{"status":"failed","last_error":{"code":"rate_limit_exceeded","message":"please wait"}}"#,
+            ),
+            &responses,
+        )
+        .expect("last_error only is not a stream error");
+        assert!(last_only.is_empty(), "{last_only:?}");
+        let last_done = decode_stream_events(
+            Wire::Responses,
+            &frame(
+                Some("response.completed"),
+                r#"{"status":"failed","last_error":{"code":"rate_limit_exceeded","message":"please wait"}}"#,
+            ),
+            &responses,
+        )
+        .expect("completed last_error");
+        assert!(
+            last_done.iter().any(|ev| matches!(ev, IrStreamEvent::Done)),
+            "{last_done:?}"
+        );
+        let last_failed = decode_stream_events(
+            Wire::Responses,
+            &frame(
+                Some("response.failed"),
+                r#"{"status":"failed","last_error":{"code":"rate_limit_exceeded","message":"please wait"}}"#,
+            ),
+            &responses,
+        )
+        .expect("failed last_error");
+        assert!(
+            last_failed.iter().any(
+                |ev| matches!(ev, IrStreamEvent::FinishReason { reason, .. } if reason == "failed")
+            ),
+            "{last_failed:?}"
+        );
+        let last_created = decode_stream_events(
+            Wire::Responses,
+            &frame(
+                Some("response.created"),
+                r#"{"status":"failed","last_error":{"code":"rate_limit_exceeded","message":"please wait"}}"#,
+            ),
+            &responses,
+        )
+        .expect("created last_error");
+        assert!(
+            last_created.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::Protocol { item_type, .. } if item_type == "response.created"
+            )),
+            "{last_created:?}"
+        );
+        let last_complete = decode_response(
+            Wire::Responses,
+            br#"{"status":"failed","last_error":{"code":"rate_limit_exceeded","message":"please wait"}}"#,
+            &responses,
+        )
+        .expect_err("complete reads last_error");
+        assert_eq!(
+            last_complete.to_string(),
+            "rate_limit_exceeded: please wait"
+        );
+
+        let nested_status = decode_stream_events(
+            Wire::Responses,
+            &frame(None, r#"{"status":"completed","response":{"error":{}}}"#),
+            &responses,
+        )
+        .expect("frameless status stays empty");
+        assert!(nested_status.is_empty(), "{nested_status:?}");
+        for event in ["response.created", "response.completed", "response.failed"] {
+            assert_both_display(
+                Wire::Responses,
+                Some(event),
+                r#"{"status":"completed","response":{"error":{}}}"#,
+                &responses,
+                "vendor error",
+            );
+        }
+        let nested_done = decode_response(
+            Wire::Responses,
+            br#"{"status":"completed","response":{"error":{}}}"#,
+            &responses,
+        )
+        .expect("wrapped status stays done");
+        assert!(
+            nested_done
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::Done)),
+            "{nested_done:?}"
+        );
+
+        let nested_message = r#"{"id":"resp_1","object":"response","error":{},"response":{"error":{"message":"overloaded"}}}"#;
+        assert_both_display(
+            Wire::Responses,
+            None,
+            nested_message,
+            &responses,
+            "overloaded",
+        );
+        for event in ["response.created", "response.completed", "response.failed"] {
+            assert_both_display(
+                Wire::Responses,
+                Some(event),
+                nested_message,
+                &responses,
+                "overloaded",
+            );
+        }
+        assert_both_display(
+            Wire::Responses,
+            Some("error"),
+            nested_message,
+            &responses,
+            "vendor error",
+        );
+        let nested_id = decode_response(Wire::Responses, nested_message.as_bytes(), &responses)
+            .expect("id replaces done");
+        assert!(
+            nested_id.iter().any(|ev| matches!(
+                ev,
+                IrStreamEvent::Protocol { item_type, payload }
+                    if item_type == "responses_id" && payload.as_str() == Some("resp_1")
+            )),
+            "{nested_id:?}"
+        );
+
+        for body in [r#"{"error":{}}"#, r#"{"responseId":"r1","error":{}}"#] {
+            let raw = frame(None, body);
+            for err in [
+                decode_stream_events(Wire::Gemini, &raw, &gemini).expect_err(body),
+                decode_stream_event(Wire::Gemini, &raw, &gemini).expect_err(body),
+                decode_response(Wire::Gemini, body.as_bytes(), &gemini).expect_err(body),
+            ] {
+                assert_eq!(
+                    err.to_string(),
+                    "hard-error at error: vendor error",
+                    "{body}"
+                );
+                assert!(
+                    matches!(err, MapError::HardError { ref path, .. } if path == "error"),
+                    "{err}"
+                );
+            }
+        }
+        let gemini_text = decode_stream_events(
+            Wire::Gemini,
+            &frame(
+                None,
+                r#"{"candidates":[{"content":{"parts":[{"text":"Hi"}]}}],"error":{}}"#,
+            ),
+            &gemini,
+        )
+        .expect("gemini text stays");
+        assert!(
+            gemini_text
+                .iter()
+                .any(|ev| matches!(ev, IrStreamEvent::TextDelta { text } if text == "Hi")),
+            "{gemini_text:?}"
+        );
+
+        assert_both_display(
+            Wire::Converse,
+            None,
+            r#"{"error":{}}"#,
+            &converse,
+            "vendor error",
+        );
+        let stopped = decode_response(
+            Wire::Converse,
+            br#"{"stopReason":"end_turn","error":{}}"#,
+            &converse,
+        )
+        .expect("stopReason stays");
+        assert!(
+            stopped.iter().any(
+                |ev| matches!(ev, IrStreamEvent::FinishReason { reason, .. } if reason == "stop")
+            ),
+            "{stopped:?}"
+        );
+        decode_stream_events(
+            Wire::Converse,
+            &frame(None, r#"{"stopReason":"end_turn","error":{}}"#),
+            &converse,
+        )
+        .expect("converse stream frame stays");
+
+        #[cfg(any(feature = "client", feature = "proxy"))]
+        {
+            assert_eq!(
+                sse_wrapped_error_message(r#"{"error":{}}"#).as_deref(),
+                Some("vendor error")
+            );
+            assert_eq!(
+                sse_wrapped_error_message(r#"{"error":{"type":"error"}}"#).as_deref(),
+                Some("vendor error")
+            );
+            assert_eq!(
+                sse_wrapped_error_message(r#"{"type":"error"}"#).as_deref(),
+                Some("vendor error")
+            );
+            let numeric = r#"{"error":{"code":503}}"#;
+            assert_eq!(sse_wrapped_error_message(numeric).as_deref(), Some(numeric));
+            let typed = r#"{"error":{"type":"server_error"}}"#;
+            assert_eq!(sse_wrapped_error_message(typed).as_deref(), Some(typed));
+            let coded = r#"{"error":{"code":"server_error"}}"#;
+            assert_eq!(sse_wrapped_error_message(coded).as_deref(), Some(coded));
+            assert!(
+                sse_wrapped_error_message(r#"{"choices":[{"delta":{"content":"Hi"}}],"error":{}}"#)
+                    .is_none()
+            );
+        }
     }
 
     #[test]

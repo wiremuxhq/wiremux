@@ -1566,10 +1566,8 @@ fn decode_chat_complete(value: &Value) -> Result<Vec<IrStreamEvent>, MapError> {
     // An empty choice is not a completion. Match `json_has_completion`.
     // A non-empty string `error` fails the same way as an error object.
     if !crate::completion::json_has_completion(value)
-        && (value.get("error").is_some_and(Value::is_object)
-            || crate::completion::json_string_error(value).is_some())
+        && let Some(detail) = crate::completion::bare_error_detail(value)
     {
-        let detail = plain_error_detail(value).unwrap_or_else(|| "vendor error".to_string());
         return Err(MapError::Invalid(detail));
     }
     let mut out = Vec::new();
@@ -1818,16 +1816,15 @@ fn decode_messages_complete(value: &Value) -> Result<Vec<IrStreamEvent>, MapErro
     // An empty block is not a message. It must not hide a vendor error.
     // `{"type":"error"}` has no error object and no visible content.
     if out.is_empty() {
-        if let Some(detail) = plain_error_detail(value) {
+        // A string `error` is the text. An empty object is `vendor error`.
+        // `{"type":"error"}` with no `error` field is the shell below.
+        if let Some(detail) = crate::completion::bare_error_detail(value) {
             return Err(MapError::Invalid(detail));
         }
         if value.get("type").and_then(Value::as_str) == Some("error")
             && !value.get("error").is_some_and(Value::is_object)
         {
             return Err(MapError::Invalid("messages error".into()));
-        }
-        if value.get("error").is_some_and(Value::is_object) {
-            return Err(MapError::Invalid("vendor error".into()));
         }
     }
     if let Some(text) = value
@@ -1934,8 +1931,10 @@ fn gateway_error(value: &Value, honor_event_type: bool) -> Option<String> {
         return Some(detail);
     }
     // `{}` and `{"type":"error"}` have no detail. Same words as the other wires.
+    // A visible `text` or `/response/output` leaf stays on the decode path.
     if value.get("error").is_some_and(Value::is_object) && !responses_has_visible_output(value) {
-        return Some("vendor error".to_string());
+        let err = value.get("error").expect("error object");
+        return Some(crate::completion::bare_object_detail(err));
     }
     None
 }
@@ -2897,6 +2896,13 @@ wire = "messages"
             }
             other => panic!("expected Invalid, got {other}"),
         }
+        let string_error = decode_response(
+            Wire::Messages,
+            br#"{"type":"error","error":"overloaded"}"#,
+            &messages,
+        )
+        .expect_err("a string error stays the string");
+        assert_eq!(string_error.to_string(), "overloaded");
         let kept = decode_response(
             Wire::Messages,
             br#"{"type":"error","content":[{"type":"text","text":"Hi"}]}"#,
