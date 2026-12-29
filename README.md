@@ -151,6 +151,8 @@ Shipped vendors are ordinary TOML. A gist uses the same schema, so a
 rotated token URL, client id, or beta header does not need a crate
 release. A profile cannot run a command or treat a URL as a script.
 `$VAR`, `${VAR}`, and `{env:VAR}` expand to environment variables.
+`profile validate` refuses a pasted `api_key` (including `apiKey`)
+and does not print the value.
 
 ```bash
 wiremux profile list

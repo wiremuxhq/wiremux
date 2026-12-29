@@ -42,7 +42,7 @@ pub fn list_cli_profiles() -> Result<Vec<String>, ProfileError> {
     list_profiles(&LoadOptions::default())
 }
 
-/// Gist lint output: resolved URLs with secrets redacted.
+/// Validate report: resolved URLs with secrets redacted.
 pub fn validate_report(profile: &ResolvedProfile) -> String {
     let mut lines = Vec::new();
     lines.push(format!("id: {}", profile.id));
