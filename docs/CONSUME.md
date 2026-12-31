@@ -461,7 +461,8 @@ On a `data[]` row it reads `max_model_len`, `context_length`,
 `n_ctx_train`, `max_context_length`, `max_input_tokens`,
 `context_window`, then `inputTokenLimit`. The first positive `u32`
 wins. Zero, negative, and values above `u32` fall through. A numeric
-string and a positive fraction truncated toward zero count. Grok Build
+string and a positive fraction truncated toward zero count. When those
+keys miss, `meta.n_ctx` then `meta.n_ctx_train`. Grok Build
 `/v1/models` sends `context_window`. `context_window` is not in crates.io `0.5.0`. `list_models` retries HTTP 401 once
 when the provider can refresh, same as `send`. A static token still
 returns an auth error. The GET is SigV4-signed when the profile sets
