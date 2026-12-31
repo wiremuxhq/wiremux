@@ -296,7 +296,8 @@ pub struct ListedModel {
     /// `context_window`, `inputTokenLimit`. The first positive `u32`
     /// wins. Zero, negative, and values above `u32` fall through. A
     /// numeric string and a positive fraction truncated toward zero
-    /// count. Gemini `models[]` still reads `inputTokenLimit`.
+    /// count. When those keys miss, `meta.n_ctx` then `meta.n_ctx_train`.
+    /// Gemini `models[]` still reads `inputTokenLimit`.
     pub context_tokens: Option<u32>,
     /// True when `architecture.input_modalities` includes `image` or `vision`.
     pub vision: Option<bool>,
@@ -1651,7 +1652,10 @@ fn parse_openai_listed_models(data: &[Value]) -> Vec<ListedModel> {
         else {
             continue;
         };
-        let context_tokens = listed_context_tokens(item, OPENAI_LIST_CONTEXT_KEYS);
+        let context_tokens = listed_context_tokens(item, OPENAI_LIST_CONTEXT_KEYS).or_else(|| {
+            item.get("meta")
+                .and_then(|meta| listed_context_tokens(meta, &["n_ctx", "n_ctx_train"]))
+        });
         let vision = item
             .pointer("/architecture/input_modalities")
             .and_then(Value::as_array)
@@ -2620,11 +2624,14 @@ wire = "messages"
 
     #[test]
     fn openai_list_reads_vllm_and_llamacpp_context() {
-        fn context(row: &str) -> Option<u32> {
+        fn listed(row: &str) -> super::ListedModel {
             let body = format!(r#"{{"data":[{row}]}}"#);
             let models = super::parse_listed_models(body.as_bytes()).expect("parse");
             assert_eq!(models.len(), 1, "{row}");
-            models[0].context_tokens
+            models.into_iter().next().expect("one model")
+        }
+        fn context(row: &str) -> Option<u32> {
+            listed(row).context_tokens
         }
         assert_eq!(
             context(r#"{"id":"Qwen/Qwen3-0.6B","max_model_len":8192}"#),
@@ -2692,6 +2699,61 @@ wire = "messages"
             let row = format!(r#"{{"id":"k","{key}":4096}}"#);
             assert_eq!(context(&row), Some(4096), "solo {key}");
         }
+        assert_eq!(
+            context(r#"{"id":"llama-server","meta":{"n_ctx":8192,"n_ctx_train":131072}}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"trained-only","meta":{"n_ctx":0,"n_ctx_train":131072}}"#),
+            Some(131072)
+        );
+        assert_eq!(
+            context(r#"{"id":"router","context_length":4096,"meta":{"n_ctx_train":131072}}"#),
+            Some(4096)
+        );
+        let llama = listed(
+            r#"{"id":"llama-server","object":"model","architecture":{"input_modalities":["text"]},"meta":{"n_ctx":8192,"n_ctx_train":131072}}"#,
+        );
+        assert_eq!(llama.id, "llama-server");
+        assert_eq!(llama.context_tokens, Some(8192));
+        assert_eq!(llama.vision, Some(false));
+        assert_eq!(
+            context(r#"{"id":"mz","meta":{"n_ctx":0,"n_ctx_train":131072}}"#),
+            Some(131072)
+        );
+        assert_eq!(
+            context(r#"{"id":"mneg","meta":{"n_ctx":-1,"n_ctx_train":8192}}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"mhuge","meta":{"n_ctx":5000000000,"n_ctx_train":8192}}"#),
+            Some(8192)
+        );
+        assert_eq!(context(r#"{"id":"mstr","meta":"nope"}"#), None);
+        assert_eq!(context(r#"{"id":"marr","meta":[8192]}"#), None);
+        assert_eq!(context(r#"{"id":"mnull","meta":null}"#), None);
+        assert_eq!(
+            context(r#"{"id":"mstrnum","meta":{"n_ctx":"8192"}}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"mfrac","meta":{"n_ctx":8192.9}}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"top","context_length":4096,"meta":{"n_ctx":131072}}"#),
+            Some(4096)
+        );
+        assert_eq!(
+            context(r#"{"id":"slot","meta":{"n_ctx":8192,"n_ctx_train":131072}}"#),
+            Some(8192)
+        );
+        assert_eq!(
+            context(r#"{"id":"mix","n_ctx":4096,"meta":{"n_ctx":8192}}"#),
+            Some(8192)
+        );
+        assert_eq!(context(r#"{"id":"nometa"}"#), None);
+        assert_eq!(context(r#"{"id":"emptymeta","meta":{}}"#), None);
     }
 
     #[test]
