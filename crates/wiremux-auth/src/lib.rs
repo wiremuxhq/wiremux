@@ -38,7 +38,9 @@ pub use exchange::TokenExchangeResponse;
 pub use helpers::format_oauth_transport_error;
 #[cfg(any(feature = "net", test))]
 pub use helpers::is_oauth_transport_error;
-pub use helpers::{redact_secret_looking, redact_url_origin, sanitize_oauth_error_text};
+pub use helpers::{
+    redact_embedded_urls, redact_secret_looking, redact_url_origin, sanitize_oauth_error_text,
+};
 pub use profile::{
     AuthScheme, Betas, CredsFormat, Dialect, ExpiresUnit, Fingerprint, ForbiddenFieldPolicy, Http,
     ListMerge, LoadOptions, Login, OauthPack, ProfileError, ResolvedProfile, SCHEMA_VERSION_MAX,
