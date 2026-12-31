@@ -2421,6 +2421,17 @@ wire = "messages"
             }
             other => panic!("expected Vendor, got {other:?}"),
         }
+        let err = super::parse_listed_models(b"<html>https://user:secret@evil.test/x oops</html>")
+            .expect_err("html with userinfo");
+        match err {
+            super::ClientError::Vendor { message, .. } => {
+                assert!(message.contains("oops"), "{message}");
+                assert!(message.contains("https://evil.test"), "{message}");
+                assert!(!message.contains("user:secret"), "{message}");
+                assert!(!message.contains("secret@"), "{message}");
+            }
+            other => panic!("expected Vendor, got {other:?}"),
+        }
     }
 
     #[test]
