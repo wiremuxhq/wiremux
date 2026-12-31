@@ -158,7 +158,12 @@ pub struct IrSampling {
     /// when the trimmed effort is `xhigh` or `x-high` and record
     /// `model rejects thinkingLevel xhigh`. That omit does not write
     /// `thinkingBudget`. A paired budget was already dropped, so the body
-    /// has neither field. Other models still emit `xhigh`. That level omits
+    /// has neither field. `gemini-3-pro` omits `thinkingLevel` when the
+    /// trimmed effort is `xhigh` or `x-high`, same as `gemini-3.1-pro` and
+    /// `gemini-3-flash`. The loss detail is `model rejects thinkingLevel xhigh`.
+    /// `gemini-3.50` still writes `xhigh`. `gemini-4-neon` and
+    /// `gemini-4-hydrogen` still write `xhigh`. Other models still emit
+    /// `xhigh`. That level omits
     /// `thinkingBudget`, except on Gemini 2.x, which accepts a budget and
     /// not a level, including when `-` sits immediately before `gemini-`.
     /// Converse encode
@@ -1675,6 +1680,7 @@ mod tests {
 
     #[test]
     fn new_and_retention_take_str_next_to_bytes() {
+        #[cfg(any(feature = "client", feature = "proxy"))]
         let _owned = bytes::Bytes::from_static(b"x");
         let req = IrRequest::new("gpt-4o", vec![]).with_sampling(IrSampling::patch(|s| {
             s.cache = IrCache::enabled().with_retention("5m");

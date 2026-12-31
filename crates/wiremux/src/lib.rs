@@ -32,6 +32,7 @@ mod headers;
 #[cfg(feature = "cli")]
 pub mod ingest;
 pub mod ir;
+pub mod listed;
 pub mod map;
 #[cfg(any(feature = "cli", feature = "proxy", feature = "client"))]
 mod profile_auth;
@@ -62,7 +63,8 @@ pub use wiremux_auth::{
 };
 
 #[cfg(feature = "client")]
-pub use client::{ClientError, ListedModel, TransientKind, WireClient};
+pub use client::{ClientError, TransientKind, WireClient};
+pub use listed::{ListedModel, ListedModelsError, parse_listed_models};
 
 #[cfg(test)]
 mod tests {
