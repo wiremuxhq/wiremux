@@ -1193,6 +1193,12 @@ const MATRIX: &[MatrixRow] = &[
     gemini_xhigh_row("gemini-3.1-pro", &[874], "gemini-3.1-pro0"),
     gemini_xhigh_row("gemini-3.1-flash-lite", &[874], "gemini-3.1-flash-lite0"),
     gemini_xhigh_row("gemini-3-flash", &[874], "gemini-3-flash0"),
+    gemini_xhigh_row("gemini-3-pro", &[910], "gemini-3-pro0"),
+    gemini_xhigh_row("gemini-3.6-flash", &[910], "gemini-3.6-flash0"),
+    gemini_xhigh_row("gemini-3.7-flash", &[910], "gemini-3.7-flash0"),
+    gemini_xhigh_row("gemini-3.8-flash", &[910], "gemini-3.8-flash0"),
+    gemini_xhigh_row("gemini-4-carbon", &[910], "gemini-4-carbon0"),
+    gemini_xhigh_row("gemini-4-argon", &[910], "gemini-4-argon0"),
 ];
 
 #[cfg(test)]
@@ -1299,7 +1305,7 @@ fn gemini_drop_xhigh_names() -> Vec<String> {
 #[cfg(test)]
 fn consume_gemini_max_reasoning_tokens_cell() -> String {
     format!(
-        "`thinkingBudget` when `thinking_budget` is unset and no `thinkingLevel` is parsed. Gemini 2.x keeps that budget and drops the level. Generation 2 means the digits after `gemini-` are exactly `2`, including a `-` immediately before `gemini-`. On {}, a trimmed effort of `xhigh` or `x-high` is parsed as a level and then omitted. The paired budget is dropped before that omit. The budget detail is `thinking_budget and thinking_level are not supported together`. The level detail is `{MODEL_REJECTS_THINKING_LEVEL_XHIGH}`. The body has neither `thinkingBudget` nor `thinkingLevel`. Every other model drops the budget when a level is written. `gemini-3-pro` still writes `thinkingLevel` `xhigh`.",
+        "`thinkingBudget` when `thinking_budget` is unset and no `thinkingLevel` is parsed. Gemini 2.x keeps that budget and drops the level. Generation 2 means the digits after `gemini-` are exactly `2`, including a `-` immediately before `gemini-`. On {}, a trimmed effort of `xhigh` or `x-high` is parsed as a level and then omitted. The paired budget is dropped before that omit. The budget detail is `thinking_budget and thinking_level are not supported together`. The level detail is `{MODEL_REJECTS_THINKING_LEVEL_XHIGH}`. The body has neither `thinkingBudget` nor `thinkingLevel`. Every other model drops the budget when a level is written. `gemini-3.50` still writes `thinkingLevel` `xhigh`. `gemini-4-neon` and `gemini-4-hydrogen` still write it.",
         english_list(&gemini_drop_xhigh_names())
     )
 }
@@ -1307,7 +1313,7 @@ fn consume_gemini_max_reasoning_tokens_cell() -> String {
 #[cfg(test)]
 fn consume_gemini_reasoning_effort_cell() -> String {
     format!(
-        "`thinkingLevel` for `low`, `medium`, `high`, `minimal`, and `xhigh`. Gemini 2.x drops the level. {} omit `thinkingLevel` when the trimmed effort is `xhigh` or `x-high`. The loss detail is `{MODEL_REJECTS_THINKING_LEVEL_XHIGH}`. That omit does not rewrite `xhigh` to `high` and does not write `thinkingBudget`. A paired budget is dropped first, with detail `thinking_budget and thinking_level are not supported together`, so the body has neither field. Every other model drops `thinkingBudget` when the level is written. `gemini-3-pro` and `gemini-3.50` still write `thinkingLevel` `xhigh`. `gemini-3.50` is not `gemini-3.5-flash`. `gemini-3-flash-preview` matches `gemini-3-flash`. `gemini-3.1-pro-preview` matches `gemini-3.1-pro`. Any other nonempty effort is not written.",
+        "`thinkingLevel` for `low`, `medium`, `high`, `minimal`, and `xhigh`. Gemini 2.x drops the level. {} omit `thinkingLevel` when the trimmed effort is `xhigh` or `x-high`. The loss detail is `{MODEL_REJECTS_THINKING_LEVEL_XHIGH}`. That omit does not rewrite `xhigh` to `high` and does not write `thinkingBudget`. A paired budget is dropped first, with detail `thinking_budget and thinking_level are not supported together`, so the body has neither field. Every other model drops `thinkingBudget` when the level is written. `gemini-3.50` still writes `thinkingLevel` `xhigh`. `gemini-3.50` is not `gemini-3.5-flash` and is not `gemini-3-pro`. `gemini-4-neon` and `gemini-4-hydrogen` still write `xhigh`. `gemini-3-flash-preview` matches `gemini-3-flash`. `gemini-3.1-pro-preview` matches `gemini-3.1-pro`. `gemini-3-pro-preview` matches `gemini-3-pro`. Any other nonempty effort is not written.",
         english_list(&gemini_drop_xhigh_names())
     )
 }
@@ -3098,15 +3104,36 @@ mod tests {
                     sampling.reasoning_effort = Some(effort.into());
                 }),
             );
-            assert_eq!(
-                thinking_config(&body)
-                    .get("thinkingLevel")
-                    .and_then(Value::as_str),
-                Some("xhigh"),
+            assert!(
+                thinking_config(&body).get("thinkingLevel").is_none(),
                 "{effort} {body}"
             );
-            assert_no_detail(&report, "unmapped effort");
+            assert!(
+                thinking_config(&body).get("thinkingBudget").is_none(),
+                "{effort} {body}"
+            );
+            assert_event(
+                &report,
+                "sampling.reasoning_effort",
+                LossAction::Drop,
+                super::MODEL_REJECTS_THINKING_LEVEL_XHIGH,
+            );
         }
+        let (kept, kept_report) = encode_on(
+            Wire::Gemini,
+            "gemini-3.50",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
+        assert_eq!(
+            thinking_config(&kept)
+                .get("thinkingLevel")
+                .and_then(Value::as_str),
+            Some("xhigh"),
+            "{kept}"
+        );
+        assert_no_detail(&kept_report, super::MODEL_REJECTS_THINKING_LEVEL_XHIGH);
         for effort in ["none", "max"] {
             let (body, report) = encode_on(
                 Wire::Gemini,
@@ -3183,13 +3210,13 @@ mod tests {
         assert_eq!(digits, Some("2"));
         let gemini = markdown_cell(notes, "`max_reasoning_tokens`", 3);
         assert!(gemini.contains("exactly `2`"), "{gemini}");
-        let gemini_max_exact = "`thinkingBudget` when `thinking_budget` is unset and no `thinkingLevel` is parsed. Gemini 2.x keeps that budget and drops the level. Generation 2 means the digits after `gemini-` are exactly `2`, including a `-` immediately before `gemini-`. On `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro`, `gemini-3.1-flash-lite`, and `gemini-3-flash`, a trimmed effort of `xhigh` or `x-high` is parsed as a level and then omitted. The paired budget is dropped before that omit. The budget detail is `thinking_budget and thinking_level are not supported together`. The level detail is `model rejects thinkingLevel xhigh`. The body has neither `thinkingBudget` nor `thinkingLevel`. Every other model drops the budget when a level is written. `gemini-3-pro` still writes `thinkingLevel` `xhigh`.";
+        let gemini_max_exact = "`thinkingBudget` when `thinking_budget` is unset and no `thinkingLevel` is parsed. Gemini 2.x keeps that budget and drops the level. Generation 2 means the digits after `gemini-` are exactly `2`, including a `-` immediately before `gemini-`. On `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro`, `gemini-3.1-flash-lite`, `gemini-3-flash`, `gemini-3-pro`, `gemini-3.6-flash`, `gemini-3.7-flash`, `gemini-3.8-flash`, `gemini-4-carbon`, and `gemini-4-argon`, a trimmed effort of `xhigh` or `x-high` is parsed as a level and then omitted. The paired budget is dropped before that omit. The budget detail is `thinking_budget and thinking_level are not supported together`. The level detail is `model rejects thinkingLevel xhigh`. The body has neither `thinkingBudget` nor `thinkingLevel`. Every other model drops the budget when a level is written. `gemini-3.50` still writes `thinkingLevel` `xhigh`. `gemini-4-neon` and `gemini-4-hydrogen` still write it.";
         assert_eq!(
             super::consume_gemini_max_reasoning_tokens_cell(),
             gemini_max_exact
         );
         assert_eq!(gemini, super::consume_gemini_max_reasoning_tokens_cell());
-        let gemini_effort_exact = "`thinkingLevel` for `low`, `medium`, `high`, `minimal`, and `xhigh`. Gemini 2.x drops the level. `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro`, `gemini-3.1-flash-lite`, and `gemini-3-flash` omit `thinkingLevel` when the trimmed effort is `xhigh` or `x-high`. The loss detail is `model rejects thinkingLevel xhigh`. That omit does not rewrite `xhigh` to `high` and does not write `thinkingBudget`. A paired budget is dropped first, with detail `thinking_budget and thinking_level are not supported together`, so the body has neither field. Every other model drops `thinkingBudget` when the level is written. `gemini-3-pro` and `gemini-3.50` still write `thinkingLevel` `xhigh`. `gemini-3.50` is not `gemini-3.5-flash`. `gemini-3-flash-preview` matches `gemini-3-flash`. `gemini-3.1-pro-preview` matches `gemini-3.1-pro`. Any other nonempty effort is not written.";
+        let gemini_effort_exact = "`thinkingLevel` for `low`, `medium`, `high`, `minimal`, and `xhigh`. Gemini 2.x drops the level. `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro`, `gemini-3.1-flash-lite`, `gemini-3-flash`, `gemini-3-pro`, `gemini-3.6-flash`, `gemini-3.7-flash`, `gemini-3.8-flash`, `gemini-4-carbon`, and `gemini-4-argon` omit `thinkingLevel` when the trimmed effort is `xhigh` or `x-high`. The loss detail is `model rejects thinkingLevel xhigh`. That omit does not rewrite `xhigh` to `high` and does not write `thinkingBudget`. A paired budget is dropped first, with detail `thinking_budget and thinking_level are not supported together`, so the body has neither field. Every other model drops `thinkingBudget` when the level is written. `gemini-3.50` still writes `thinkingLevel` `xhigh`. `gemini-3.50` is not `gemini-3.5-flash` and is not `gemini-3-pro`. `gemini-4-neon` and `gemini-4-hydrogen` still write `xhigh`. `gemini-3-flash-preview` matches `gemini-3-flash`. `gemini-3.1-pro-preview` matches `gemini-3.1-pro`. `gemini-3-pro-preview` matches `gemini-3-pro`. Any other nonempty effort is not written.";
         assert_eq!(
             super::consume_gemini_reasoning_effort_cell(),
             gemini_effort_exact
@@ -4929,10 +4956,24 @@ mod tests {
             "gemini-3.5-flash:tuned",
             "gemini-3-flash",
             "gemini-3-flash-preview",
+            "gemini-3-pro",
+            "sxs-gemini-3-pro",
+            "gemini-3-pro-preview",
+            "gemini-3-pro-image",
+            "gemini-3.6-flash",
+            "gemini-3.7-flash",
+            "gemini-3.8-flash",
+            "gemini-4-carbon",
+            "gemini-4-argon",
         ] {
             assert_gemini_drops_xhigh(model);
         }
-        for model in ["gemini-3-pro", "gemini-3.50", "sxs-gemini-3-pro"] {
+        for model in [
+            "gemini-3.50",
+            "gemini-3-pro0",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+        ] {
             for effort in ["xhigh", "x-high"] {
                 let (body, report) = encode_on(
                     Wire::Gemini,
@@ -5822,6 +5863,9 @@ mod tests {
     fn encode_xhigh_neighbor(row: &MatrixRow) {
         if row.gemini_xhigh.is_none() {
             return;
+        }
+        if matches!(row.gemini_xhigh, Some(super::GeminiXHigh::Drop)) {
+            assert_gemini_drops_xhigh(row.stem);
         }
         assert_neighbor_wins(
             row,
@@ -6978,14 +7022,32 @@ mod tests {
                 sampling.reasoning_effort = Some("xhigh".into());
             }),
         );
+        assert!(
+            thinking_config(&body).get("thinkingLevel").is_none(),
+            "{body}"
+        );
+        lose(
+            &report,
+            "sampling.reasoning_effort",
+            LossAction::Drop,
+            super::MODEL_REJECTS_THINKING_LEVEL_XHIGH,
+            "gemini-3-pro xhigh",
+        );
+        let (kept, kept_report) = encode_on(
+            Wire::Gemini,
+            "gemini-4-hydrogen",
+            IrSampling::patch(|sampling| {
+                sampling.reasoning_effort = Some("xhigh".into());
+            }),
+        );
         assert_eq!(
-            thinking_config(&body)
+            thinking_config(&kept)
                 .get("thinkingLevel")
                 .and_then(Value::as_str),
             Some("xhigh"),
-            "{body}"
+            "{kept}"
         );
-        assert_no_detail(&report, super::MODEL_REJECTS_THINKING_LEVEL_XHIGH);
+        assert_no_detail(&kept_report, super::MODEL_REJECTS_THINKING_LEVEL_XHIGH);
 
         let (body, report) = encode_on(
             Wire::Gemini,

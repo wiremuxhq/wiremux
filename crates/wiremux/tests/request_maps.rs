@@ -8246,12 +8246,12 @@ fn gemini_3_pro_omits_thinking_budget_when_level_is_set() {
         IrSampling::patch(|s| {
             s.include_thoughts = Some(true);
             s.thinking_budget = Some(32768);
-            s.reasoning_effort = Some("xhigh".into());
+            s.reasoning_effort = Some("high".into());
         }),
     );
     let tc = thinking_config_of(&body).expect("thinkingConfig");
     assert_eq!(tc["includeThoughts"], true);
-    assert_eq!(tc["thinkingLevel"], "xhigh");
+    assert_eq!(tc["thinkingLevel"], "high");
     assert!(tc.get("thinkingBudget").is_none(), "{body}");
     assert_eq!(
         loss_detail(&report, "sampling.thinking_budget"),
@@ -8592,7 +8592,7 @@ fn gemini_later_generation_is_not_treated_as_gemini_2() {
 #[test]
 fn gemini_round_trip_drops_the_rejected_thinking_pair() {
     let level_model = br#"{
-        "model": "gemini-3-pro",
+        "model": "gemini-4-hydrogen",
         "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
         "generationConfig": {
             "thinkingConfig": {
@@ -8605,7 +8605,7 @@ fn gemini_round_trip_drops_the_rejected_thinking_pair() {
     let (ir, _) = decode(Wire::Gemini, level_model).expect("decode");
     let (bytes, report) = encode(Wire::Gemini, &ir, &gemini_profile()).expect("encode");
     let body: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_thinking_keys_exclusive(&body, "gemini-3-pro");
+    assert_thinking_keys_exclusive(&body, "gemini-4-hydrogen");
     assert_eq!(
         thinking_config_of(&body).and_then(|cfg| cfg.get("thinkingLevel")),
         Some(&serde_json::json!("xhigh")),
