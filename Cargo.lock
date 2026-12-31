@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "wiremux"
-version = "0.12.10"
+version = "0.12.11"
 dependencies = [
  "bytes",
  "clap",
@@ -2605,7 +2605,7 @@ dependencies = [
 
 [[package]]
 name = "wiremux-auth"
-version = "0.12.10"
+version = "0.12.11"
 dependencies = [
  "fs4",
  "getrandom 0.4.4",
