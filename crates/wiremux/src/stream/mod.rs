@@ -2898,6 +2898,7 @@ base_url = "http://127.0.0.1"
             assert!(err.to_string().contains("backend failed"), "{body}: {err}");
             let err = decode_response(Wire::Gemini, body.as_bytes(), &profile).expect_err(body);
             assert!(err.to_string().contains("backend failed"), "{body}: {err}");
+            #[cfg(any(feature = "client", feature = "proxy"))]
             assert_eq!(
                 sse_wrapped_error_message(body).as_deref(),
                 Some("backend failed"),

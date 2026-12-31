@@ -52,6 +52,12 @@ A blank Messages sampling cell means keep. A blank Messages effort cell means wr
 | `gemini-3.1-pro` | gemini leaf | hyphen family |  |  |  |  |  |  |  |  |  |  | drop xhigh |  | contract | 874 |  | `gemini-3.1-pro0` |
 | `gemini-3.1-flash-lite` | gemini leaf | hyphen family |  |  |  |  |  |  |  |  |  |  | drop xhigh |  | contract | 874 |  | `gemini-3.1-flash-lite0` |
 | `gemini-3-flash` | gemini leaf | hyphen family |  |  |  |  |  |  |  |  |  |  | drop xhigh |  | contract | 874 |  | `gemini-3-flash0` |
+| `gemini-3-pro` | gemini leaf | hyphen family |  |  |  |  |  |  |  |  |  |  | drop xhigh |  | contract | 910 |  | `gemini-3-pro0` |
+| `gemini-3.6-flash` | gemini leaf | hyphen family |  |  |  |  |  |  |  |  |  |  | drop xhigh |  | contract | 910 |  | `gemini-3.6-flash0` |
+| `gemini-3.7-flash` | gemini leaf | hyphen family |  |  |  |  |  |  |  |  |  |  | drop xhigh |  | contract | 910 |  | `gemini-3.7-flash0` |
+| `gemini-3.8-flash` | gemini leaf | hyphen family |  |  |  |  |  |  |  |  |  |  | drop xhigh |  | contract | 910 |  | `gemini-3.8-flash0` |
+| `gemini-4-carbon` | gemini leaf | hyphen family |  |  |  |  |  |  |  |  |  |  | drop xhigh |  | contract | 910 |  | `gemini-4-carbon0` |
+| `gemini-4-argon` | gemini leaf | hyphen family |  |  |  |  |  |  |  |  |  |  | drop xhigh |  | contract | 910 |  | `gemini-4-argon0` |
 
 ## Negative ids
 
