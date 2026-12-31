@@ -347,4 +347,21 @@ mod tests {
             other => panic!("expected NoCatalog, got {other:?}"),
         }
     }
+
+    #[test]
+    fn invalid_catalog_json_is_vendor_text() {
+        match parse_listed_models(b"<html>oops</html>") {
+            Err(ListedModelsError::Vendor { message }) => {
+                assert!(message.contains("<html>"), "{message}");
+                assert!(message.contains("oops"), "{message}");
+            }
+            other => panic!("expected Vendor, got {other:?}"),
+        }
+        match parse_listed_models(b"{") {
+            Err(ListedModelsError::Vendor { message }) => {
+                assert_eq!(message, "{");
+            }
+            other => panic!("expected Vendor, got {other:?}"),
+        }
+    }
 }
