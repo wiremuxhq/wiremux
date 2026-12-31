@@ -1,7 +1,7 @@
 //! Models-catalog parse. Maps-only hosts call this without feature `client`.
 //!
 //! [`parse_listed_models`] reads a `GET /v1/models` body. The HTTP GET
-//! stays on [`crate::client::WireClient`] when that feature is on.
+//! stays on `WireClient::list_models` when feature `client` is on.
 
 use serde_json::Value;
 
