@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.11](https://github.com/wiremuxhq/wiremux/compare/v0.12.10...v0.12.11) (2026-12-31)
+
+
+### Bug Fixes
+
+* read llama.cpp meta.n_ctx in list_models ([#905](https://github.com/wiremuxhq/wiremux/issues/905)) ([a5e1395](https://github.com/wiremuxhq/wiremux/commit/a5e1395dcfd499235f026056ded26c9b8f2e8b26))
+
 ## [0.12.10](https://github.com/wiremuxhq/wiremux/compare/v0.12.9...v0.12.10) (2026-12-29)
 
 
