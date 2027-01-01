@@ -30,7 +30,8 @@ pub enum ListedModelsError {
     /// The body is not a catalog. `message` is clipped vendor text.
     #[error("{message}")]
     Vendor {
-        /// Clipped text. The HTTP client redacts this again before it returns.
+        /// Clipped text. URL userinfo is removed before the clip.
+        /// The HTTP client redacts again.
         message: String,
     },
     /// JSON with neither a `data` array nor a `models` array, and no `error` object.
@@ -86,7 +87,7 @@ fn vendor_message(value: &Value, bytes: &[u8]) -> String {
 }
 
 fn clip_text(text: &str) -> String {
-    let trimmed = text.trim();
+    let trimmed = wiremux_auth::redact_embedded_urls(text).trim().to_string();
     if trimmed.is_empty() {
         "request failed".into()
     } else {
@@ -360,6 +361,15 @@ mod tests {
         match parse_listed_models(b"{") {
             Err(ListedModelsError::Vendor { message }) => {
                 assert_eq!(message, "{");
+            }
+            other => panic!("expected Vendor, got {other:?}"),
+        }
+        match parse_listed_models(b"<html>https://user:secret@evil.test/x oops</html>") {
+            Err(ListedModelsError::Vendor { message }) => {
+                assert!(message.contains("oops"), "{message}");
+                assert!(message.contains("https://evil.test"), "{message}");
+                assert!(!message.contains("user:secret"), "{message}");
+                assert!(!message.contains("secret@"), "{message}");
             }
             other => panic!("expected Vendor, got {other:?}"),
         }

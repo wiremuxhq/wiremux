@@ -10,8 +10,8 @@ use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use wiremux_auth::{
     AnyTokenProvider, AuthError, LoadOptions, ProfileError, ResolvedProfile, TokenProvider, Wire,
-    load_profile, not_found_message, provider_for_profile_opts, redact_secret_looking,
-    redact_url_origin, sanitize_oauth_error_text,
+    load_profile, not_found_message, provider_for_profile_opts, redact_embedded_urls,
+    redact_secret_looking, sanitize_oauth_error_text,
 };
 
 use crate::aws_sign::{apply_aws_sigv4, bearer_token_applied};
@@ -1496,57 +1496,7 @@ fn error_message(body: &str) -> String {
 }
 
 fn redact_embedded_url(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while let Some(rel) = s[i..].find("://") {
-        let sep = i + rel;
-        let scheme_start = scheme_start_before(s, sep);
-        if scheme_start == sep {
-            out.push_str(&s[i..sep + 3]);
-            i = sep + 3;
-            continue;
-        }
-        out.push_str(&s[i..scheme_start]);
-        let after = sep + 3;
-        let url_end = url_end_from(s, after);
-        out.push_str(&redact_url_origin(&s[scheme_start..url_end]));
-        i = url_end;
-    }
-    out.push_str(&s[i..]);
-    out
-}
-
-fn scheme_start_before(s: &str, sep: usize) -> usize {
-    let prefix = &s[..sep];
-    let mut start = sep;
-    for (idx, ch) in prefix.char_indices().rev() {
-        if is_scheme_char(ch) {
-            start = idx;
-        } else {
-            break;
-        }
-    }
-    if start < sep
-        && s[start..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic())
-    {
-        return start;
-    }
-    sep
-}
-
-fn is_scheme_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-'
-}
-
-fn url_end_from(s: &str, start: usize) -> usize {
-    s[start..]
-        .char_indices()
-        .find(|(_, c)| c.is_whitespace() || matches!(*c, '<' | '>' | '"' | '\'' | ')' | ']' | '}'))
-        .map(|(idx, _)| start + idx)
-        .unwrap_or(s.len())
+    redact_embedded_urls(s)
 }
 
 fn fallback_error_text(body: &str) -> String {

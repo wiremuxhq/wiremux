@@ -621,7 +621,10 @@ pub fn sanitize_oauth_error_text(text: &str) -> String {
     summary
 }
 
-fn redact_embedded_urls(s: &str) -> String {
+/// Replace each embedded URL with its scheme and host.
+///
+/// Userinfo, path, query, and fragment are dropped. Text around the URL stays.
+pub fn redact_embedded_urls(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while let Some(rel) = s[i..].find("://") {
