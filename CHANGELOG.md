@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.12](https://github.com/wiremuxhq/wiremux/compare/v0.12.11...v0.12.12) (2027-01-01)
+
+
+### Bug Fixes
+
+* drop unsupported Gemini xhigh and parse model lists without client ([#912](https://github.com/wiremuxhq/wiremux/issues/912)) ([b6ad72d](https://github.com/wiremuxhq/wiremux/commit/b6ad72dcc5a228ecebd53002b18fb99b216e1136))
+* redact URL userinfo in maps-only catalog errors ([#916](https://github.com/wiremuxhq/wiremux/issues/916)) ([abf31a7](https://github.com/wiremuxhq/wiremux/commit/abf31a7fecf5dc0bb013985e4811b8f0238783c7))
+
 ## [0.12.11](https://github.com/wiremuxhq/wiremux/compare/v0.12.10...v0.12.11) (2026-12-31)
 
 
